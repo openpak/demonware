@@ -135,7 +135,7 @@ func (ch *channel) open(frame []byte) (inner byte, payload []byte, err error) {
 
 // gamePublicKey is the RSA-2048 public key (DER SubjectPublicKeyInfo) embedded in the game,
 // used only as the label of the optional lobby-key transformation. It is a constant of the
-// client, not a secret (docs/provenance.md).
+// client, not a secret (docs/protocol.md section 10).
 var gamePublicKey = mustHex("" +
 	"REDACTED_PUBKEY_CHUNK" +
 	"REDACTED_PUBKEY_CHUNK" +
