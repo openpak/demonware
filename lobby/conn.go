@@ -251,7 +251,10 @@ func (c *Conn) authenticate(f []byte) (*channel, *session.Session, error) {
 	t.Write(c.hello)
 	t.Write(f[:len(f)-8])
 	tag := f[len(f)-8:]
-	keys := [][]byte{sess.LobbyKey(), wrapped(sess.LobbyKey())}
+	keys := [][]byte{sess.LobbyKey()}
+	if w := wrapped(sess.LobbyKey()); len(w) > 0 {
+		keys = append(keys, w)
+	}
 	for _, der := range c.srv.PatchedKeys {
 		keys = append(keys, wrappedWith(sess.LobbyKey(), der))
 	}

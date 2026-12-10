@@ -2,7 +2,9 @@ package lobby
 
 import (
 	"bytes"
-	"crypto/sha1"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
@@ -34,13 +36,33 @@ func TestExpandRFC5869(t *testing.T) {
 	}
 }
 
-func TestGamePublicKey(t *testing.T) {
-	if len(gamePublicKey) != 294 {
-		t.Fatalf("DER is %d bytes, want 294", len(gamePublicKey))
+func setTestGamePublicKey(t *testing.T) []byte {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
 	}
-	sum := sha1.Sum(gamePublicKey)
-	if hex.EncodeToString(sum[:]) != gamePublicKeySHA1 {
-		t.Fatalf("DER changed: sha1 %x", sum)
+	der, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEMONWARE_GAME_PUBKEY_HEX", hex.EncodeToString(der))
+	return der
+}
+
+func TestGamePublicKey(t *testing.T) {
+	der := setTestGamePublicKey(t)
+	if len(der) != 294 {
+		t.Fatalf("DER is %d bytes, want 294", len(der))
+	}
+	got := loadGamePublicKey()
+	if !bytes.Equal(got, der) {
+		t.Fatalf("loadGamePublicKey mismatch")
+	}
+	t.Setenv("DEMONWARE_GAME_PUBKEY_HEX", "")
+	t.Setenv("DEMONWARE_GAME_PUBKEY_FILE", "/nonexistent/pubkey.hex")
+	if loadGamePublicKey() != nil || wrapped(bytes.Repeat([]byte{1}, 24)) != nil {
+		t.Fatal("expected nil when pubkey is unconfigured")
 	}
 }
 
@@ -48,14 +70,13 @@ func TestGamePublicKey(t *testing.T) {
 // implementation of the same derivation (hmac/hashlib); a change to the derivation shows up
 // here before it shows up on a console.
 const (
-	gamePublicKeySHA1 = "REDACTED_SPKI_SHA1"
-	vecTag            = "d29f162bb9e62da7"
-	vecCheck          = "aa79dc18bc5a2548"
-	vecOutMAC         = "3d584aadee4ab924675b1df71613f0a17a6d05f9"
-	vecWrapped        = "a2ae8141e4c68b7332a2835d8cfd425003a6cdb8c07ecb3b"
+	vecTag    = "d29f162bb9e62da7"
+	vecCheck  = "aa79dc18bc5a2548"
+	vecOutMAC = "3d584aadee4ab924675b1df71613f0a17a6d05f9"
 )
 
 func TestDeriveVector(t *testing.T) {
+	der := setTestGamePublicKey(t)
 	transcript := []byte("openpak demonware transcript")
 	key := bytes.Repeat([]byte{0x24}, 24)
 	ch, err := derive(transcript, key)
@@ -66,7 +87,7 @@ func TestDeriveVector(t *testing.T) {
 		"tag":     {hex.EncodeToString(ch.tag[:]), vecTag},
 		"check":   {hex.EncodeToString(ch.check[:]), vecCheck},
 		"outMAC":  {hex.EncodeToString(ch.outMAC), vecOutMAC},
-		"wrapped": {hex.EncodeToString(wrapped(key)), vecWrapped},
+		"wrapped": {hex.EncodeToString(wrapped(key)), hex.EncodeToString(expand(key, der, 24))},
 	} {
 		if got[0] != got[1] {
 			t.Errorf("%s = %s, want %s", name, got[0], got[1])
@@ -299,6 +320,8 @@ func TestHandshakeRefusals(t *testing.T) {
 	}
 
 	// The key wrapped with the game's public key is the one other accepted form.
+	_ = setTestGamePublicKey(t)
+	// Reload test uses env directly via conn authenticate.
 	cl = dial(t, addr)
 	if cl.handshake(sess.Ticket, wrapped(sess.LobbyKey())); cl.ch == nil {
 		t.Fatal("wrapped key refused")

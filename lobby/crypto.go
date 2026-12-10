@@ -9,6 +9,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 )
 
 // Message types of the lobby transport (docs/protocol.md §3).
@@ -76,7 +78,13 @@ func derive(transcript, lobbyKey []byte) (*channel, error) {
 }
 
 // wrapped is the lobby key after the optional transformation with the game's embedded public key.
-func wrapped(lobbyKey []byte) []byte { return wrappedWith(lobbyKey, gamePublicKey) }
+func wrapped(lobbyKey []byte) []byte {
+	pub := loadGamePublicKey()
+	if len(pub) == 0 {
+		return nil
+	}
+	return wrappedWith(lobbyKey, pub)
+}
 
 // wrappedWith is the same transformation with another embedded key: a client carrying the
 // OpenPak CTR key patch (tools/ctr-key-patch) derives it from OpenPak's public key instead.
@@ -133,22 +141,25 @@ func (ch *channel) open(frame []byte) (inner byte, payload []byte, err error) {
 	return plain[4], plain[5 : 5+n], nil
 }
 
-// gamePublicKey is the RSA-2048 public key (DER SubjectPublicKeyInfo) embedded in the game,
-// used only as the label of the optional lobby-key transformation. It is a constant of the
-// client, not a secret (docs/protocol.md section 10).
-var gamePublicKey = mustHex("" +
-	"REDACTED_PUBKEY_CHUNK" +
-	"REDACTED_PUBKEY_CHUNK" +
-	"REDACTED_PUBKEY_CHUNK" +
-	"REDACTED_PUBKEY_CHUNK" +
-	"REDACTED_PUBKEY_CHUNK" +
-	"REDACTED_PUBKEY_CHUNK" +
-	"f90203010001")
-
-func mustHex(s string) []byte {
-	b, err := hex.DecodeString(s)
+func loadGamePublicKey() []byte {
+	if h := strings.TrimSpace(os.Getenv("DEMONWARE_GAME_PUBKEY_HEX")); h != "" {
+		b, err := hex.DecodeString(h)
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+	path := strings.TrimSpace(os.Getenv("DEMONWARE_GAME_PUBKEY_FILE"))
+	if path == "" {
+		path = "/etc/openpak/demonware/game-pubkey.hex"
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		panic(err)
+		return nil
+	}
+	b, err := hex.DecodeString(strings.Join(strings.Fields(string(raw)), ""))
+	if err != nil {
+		return nil
 	}
 	return b
 }

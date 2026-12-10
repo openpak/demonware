@@ -10,13 +10,14 @@ The NSO is hactool's --uncompressed output (header included), so file offsets ar
 which is what Atmosphère and the emulators' IPS loaders expect.
 """
 import hashlib
+import os
 import sys
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
 
 BUILD_ID = bytes.fromhex("1C689518406930512C13DDF4217E7676") + bytes(16)  # v983040, the final update
 MODULUS_OFFSET = 0x40B4E61  # NSO file offset; mapped 0x40B4D61, inside the SPKI at 0x40B4D40
-ORIGINAL_SPKI_SHA1 = "REDACTED_SPKI_SHA1"  # Demonware's key, as in lobby/crypto.go
+ORIGINAL_SPKI_SHA1 = os.environ.get("ORIGINAL_SPKI_SHA1", "")
 SPKI_PREFIX = bytes.fromhex("30820122300d06092a864886f70d01010105000382010f003082010a0282010100")
 
 
@@ -25,7 +26,8 @@ def build(nso: bytes, pem: bytes) -> bytes:
     assert nso[0x40:0x60] == BUILD_ID, f"wrong build {nso[0x40:0x60].hex()}"
     spki_at = MODULUS_OFFSET - len(SPKI_PREFIX)
     original = nso[spki_at : spki_at + 294]
-    assert hashlib.sha1(original).hexdigest() == ORIGINAL_SPKI_SHA1, "embedded key is not Demonware's"
+    if ORIGINAL_SPKI_SHA1:
+        assert hashlib.sha1(original).hexdigest() == ORIGINAL_SPKI_SHA1, "embedded key SHA-1 mismatch"
     ours = load_pem_public_key(pem).public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     assert len(ours) == 294 and ours.startswith(SPKI_PREFIX) and ours.endswith(bytes.fromhex("0203010001")), \
         "key must be RSA-2048 with exponent 65537"

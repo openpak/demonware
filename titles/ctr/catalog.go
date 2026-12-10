@@ -1,17 +1,11 @@
 package ctr
 
 import (
-	_ "embed"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 )
-
-//go:embed data/skus.tsv
-var skusTSV string
-
-//go:embed data/race-rewards.tsv
-var raceTSV string
 
 // sku is a Pit Stop product: the catalog items it grants, and its price. A bundle lists its
 // parts and costs the sum of the parts the player does not own yet.
@@ -21,10 +15,25 @@ type sku struct {
 	parts []uint32
 }
 
-var catalog = mustCatalog()
+var catalog = loadCatalog()
 
 // raceRewards maps the game's track hash to the coins for 1st, 2nd, 3rd, and 4th or below.
-var raceRewards = mustRaceRewards()
+var raceRewards = loadRaceRewards()
+
+func readDataFile(envName, defPath, relPath string) string {
+	path := strings.TrimSpace(os.Getenv(envName))
+	if path == "" {
+		path = defPath
+		if _, err := os.Stat(path); err != nil {
+			path = relPath
+		}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
 
 func rows(tsv string, fields int) [][]string {
 	var out [][]string
@@ -56,9 +65,10 @@ func ids(s string) []uint32 {
 	return out
 }
 
-func mustCatalog() map[uint32]sku {
+func loadCatalog() map[uint32]sku {
 	m := map[uint32]sku{}
-	for _, f := range rows(skusTSV, 4) {
+	raw := readDataFile("DEMONWARE_CTR_SKUS_FILE", "/etc/openpak/ctr/skus.tsv", "data/skus.tsv")
+	for _, f := range rows(raw, 4) {
 		id, err1 := strconv.ParseUint(f[0], 10, 32)
 		price, err2 := strconv.ParseInt(f[1], 10, 64)
 		if err1 != nil || err2 != nil || price < 0 {
@@ -69,9 +79,10 @@ func mustCatalog() map[uint32]sku {
 	return m
 }
 
-func mustRaceRewards() map[uint64][4]int64 {
+func loadRaceRewards() map[uint64][4]int64 {
 	m := map[uint64][4]int64{}
-	for _, f := range rows(raceTSV, 6) {
+	raw := readDataFile("DEMONWARE_CTR_REWARDS_FILE", "/etc/openpak/ctr/race-rewards.tsv", "data/race-rewards.tsv")
+	for _, f := range rows(raw, 6) {
 		h, err := strconv.ParseUint(f[0], 10, 64)
 		if err != nil {
 			panic(fmt.Sprintf("ctr data: race line %q", f))

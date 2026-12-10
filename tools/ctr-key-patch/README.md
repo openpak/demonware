@@ -39,7 +39,7 @@ so there is no system service to fix it in.
 ## Evidence
 
 - The key is the only DER SubjectPublicKeyInfo in `main` (NSO offset `0x40B4E40`, 294 bytes,
-  SHA-1 `REDACTED_SPKI_SHA1`, the key `lobby/crypto.go` names).
+  the key `lobby/crypto.go` names).
 - Two code sites load it: the auth-reply handler at mapped `0xd568`, a few instructions after
   it reads the `X-Signature` header string (`0xd4e0`), imports it (length `0x126`) and verifies
   with libtomcrypt PKCS#1 PSS; and the lobby key wrap at `0x14584`, taken only when a

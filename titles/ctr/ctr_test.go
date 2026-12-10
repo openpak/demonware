@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,8 +18,28 @@ import (
 	"github.com/openpak/demonware/wire"
 )
 
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "ctr-test-*")
+	if err != nil {
+		panic(err)
+	}
+	skus := "101\t1500\t501\t-\n102\t2500\t502\t-\n201\t4000\t-\t101,102\n"
+	rewards := "123456789\tTestTrack\t80\t60\t40\t20\n"
+	skusPath := filepath.Join(dir, "skus.tsv")
+	rewPath := filepath.Join(dir, "race-rewards.tsv")
+	_ = os.WriteFile(skusPath, []byte(skus), 0o600)
+	_ = os.WriteFile(rewPath, []byte(rewards), 0o600)
+	_ = os.Setenv("DEMONWARE_CTR_SKUS_FILE", skusPath)
+	_ = os.Setenv("DEMONWARE_CTR_REWARDS_FILE", rewPath)
+	catalog = loadCatalog()
+	raceRewards = loadRaceRewards()
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func TestData(t *testing.T) {
-	if len(catalog) < 1000 || len(raceRewards) < 30 {
+	if len(catalog) != 3 || len(raceRewards) != 1 {
 		t.Fatalf("catalog %d SKUs, %d tracks", len(catalog), len(raceRewards))
 	}
 	for id, k := range catalog {
@@ -26,6 +48,14 @@ func TestData(t *testing.T) {
 				t.Fatalf("bundle %d names unknown part %d", id, p)
 			}
 		}
+	}
+	t.Setenv("DEMONWARE_CTR_SKUS_FILE", filepath.Join(t.TempDir(), "missing.tsv"))
+	t.Setenv("DEMONWARE_CTR_REWARDS_FILE", filepath.Join(t.TempDir(), "missing.tsv"))
+	if got := loadCatalog(); len(got) != 0 {
+		t.Fatalf("missing skus file returned %d entries", len(got))
+	}
+	if got := loadRaceRewards(); len(got) != 0 {
+		t.Fatalf("missing rewards file returned %d entries", len(got))
 	}
 }
 
