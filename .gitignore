@@ -54,3 +54,6 @@ shared-docs
 __pycache__/
 next-session.md
 NEXT-SESSION.md
+
+# Keep generated console patches out of the service.
+*.ips

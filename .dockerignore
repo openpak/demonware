@@ -3,3 +3,6 @@ data
 *.pem
 *.key
 .env
+
+# Keep generated console patches out of the service.
+**/*.ips
