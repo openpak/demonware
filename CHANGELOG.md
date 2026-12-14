@@ -2,6 +2,10 @@
 
 `git log` stays the source of truth; this file is the readable summary.
 
+## v0.8.5 — 2026-12-14
+
+- Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.
+
 ## v0.8.2 — 2026-11-05
 
 - CTR (openpak/prds#117), from the 2026-11-05 hardware capture: the two tasks answered with a placeholder were service 104 task 5 (`bdMarketingComms.getMessages`, in-game promo messages) and service 193 task 16 (`bdObjectStore.getPublisherObjects`; task 8 `getPublisherObject` too). Both services are now named handlers: marketing answers zero messages, object store answers struct-shaped empty replies (it was a rows-shaped reply for struct tasks) and logs the object names asked for. Nothing is stored or sold.

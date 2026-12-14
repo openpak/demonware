@@ -69,6 +69,8 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
+	listeners := newHTTPGroup()
+	defer listeners.stop()
 	data := env("DEMONWARE_DATA", "data")
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return err
@@ -193,7 +195,13 @@ func run(log *slog.Logger) error {
 			ln = ps3.Split(ln, ps3srv.Handle)
 		}
 		log.Info("lobby listening", "addr", ln.Addr().String())
-		go func() { log.Error("lobby stopped", "err", redact.Err(lob.Serve(ln))) }()
+		context.AfterFunc(listeners.ctx, func() { _ = ln.Close(); lob.Each(func(c *lobby.Conn) { c.Close() }) })
+		go func() {
+			if err := lob.Serve(ln); listeners.ctx.Err() == nil {
+				log.Error("lobby stopped", "err", redact.Err(err))
+				os.Exit(1)
+			}
+		}()
 	}
 
 	// NAT probes and introductions.
@@ -212,7 +220,13 @@ func run(log *slog.Logger) error {
 			return known
 		}}
 	log.Info("nat listening", "addr", udp.LocalAddr().String(), "announced", publicIP.String())
-	go func() { log.Error("nat stopped", "err", redact.Err(natSrv.Serve())) }()
+	context.AfterFunc(listeners.ctx, func() { _ = udp.Close() })
+	go func() {
+		if err := natSrv.Serve(); listeners.ctx.Err() == nil {
+			log.Error("nat stopped", "err", redact.Err(err))
+			os.Exit(1)
+		}
+	}()
 
 	// Bans and expiry: a banned account or an expired session leaves the lobby within a minute.
 	go func() {
@@ -260,9 +274,7 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("auth listening", "addr", authLn.Addr().String(), "proxy_protocol", os.Getenv("DEMONWARE_PROXY_PROTOCOL") == "1",
 		"require_account", requireAccount, "titles", names)
-	go func() {
-		log.Error("auth stopped", "err", redact.Err(authSrv.Serve(tls.NewListener(authLn, authSrv.TLSConfig))))
-	}()
+	listeners.start(authSrv, func() error { return authSrv.Serve(tls.NewListener(authLn, authSrv.TLSConfig)) })
 
 	// /health.
 	mux := http.NewServeMux()
@@ -290,7 +302,9 @@ func run(log *slog.Logger) error {
 	mux.HandleFunc("DELETE /internal/accounts/{account_id}/data", eraser.Handler(eraseKey))
 	addr := env("HEALTH_LISTEN", ":22611")
 	log.Info("health listening", "addr", addr)
-	return http.ListenAndServe(addr, mux)
+	listeners.listen(&http.Server{Addr: addr, Handler: mux})
+	listeners.wait()
+	return nil
 }
 
 // relayFromEnv builds the optional UDP relay: DEMONWARE_RELAY_PORTS=low-high and
