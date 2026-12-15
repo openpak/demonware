@@ -2,6 +2,11 @@
 
 `git log` stays the source of truth; this file is the readable summary.
 
+## v0.8.6 — 2026-12-15
+
+- Add NAT-compatibility gating in `play/games.go`: refuse remote `strict × strict` and `strict × moderate` matches during matchmaking searches while keeping a same-LAN exception and failing open on unknown or absent NAT types.
+- Learn symmetric-NAT hosts' observed relay UDP source ports in `nat/relay.go` instead of requiring exact STUN `p.host.Port`, preventing dropped relay traffic when a host's relay port mapping differs from its STUN port.
+
 ## v0.8.5 — 2026-12-14
 
 - Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.

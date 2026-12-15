@@ -25,12 +25,24 @@ type Relay struct {
 }
 
 type link struct {
-	conn     *net.UDPConn
-	port     int
-	host     *net.UDPAddr
-	joinerIP net.IP
-	joiner   *net.UDPAddr
-	last     time.Time
+	conn        *net.UDPConn
+	port        int
+	host        *net.UDPAddr
+	hostLearned bool
+	joinerIP    net.IP
+	joiner      *net.UDPAddr
+	last        time.Time
+}
+
+func copyUDPAddr(a *net.UDPAddr) *net.UDPAddr {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.IP != nil {
+		cp.IP = append(net.IP(nil), a.IP...)
+	}
+	return &cp
 }
 
 const commonAddrSize = 67
@@ -77,7 +89,11 @@ func (r *Relay) open(key [2]uint64, host *net.UDPAddr, joinerIP net.IP) *link {
 		go r.sweep()
 	}
 	if p := r.pairs[key]; p != nil {
-		p.host, p.joinerIP, p.last = host, joinerIP, time.Now()
+		if !p.hostLearned || !p.host.IP.Equal(host.IP) {
+			p.host = copyUDPAddr(host)
+			p.hostLearned = false
+		}
+		p.joinerIP, p.last = joinerIP, time.Now()
 		return p
 	}
 	used := map[int]bool{}
@@ -96,7 +112,7 @@ func (r *Relay) open(key [2]uint64, host *net.UDPAddr, joinerIP net.IP) *link {
 		if err != nil {
 			continue
 		}
-		p := &link{conn: c, port: port, host: host, joinerIP: joinerIP, last: time.Now()}
+		p := &link{conn: c, port: port, host: copyUDPAddr(host), joinerIP: joinerIP, last: time.Now()}
 		r.pairs[key] = p
 		go r.forward(p)
 		r.Log.Info("relay: pair opened", "host", redact.Tag(key[0]), "joiner", redact.Tag(key[1]), "port", port)
@@ -106,8 +122,9 @@ func (r *Relay) open(key [2]uint64, host *net.UDPAddr, joinerIP net.IP) *link {
 	return nil
 }
 
-// forward moves packets between the host and the joiner. The joiner's port is learned from
-// its first packet, which must come from the address it has on the lobby.
+// forward moves packets between the host and the joiner. Both peers' actual relay UDP source
+// ports are learned from observed packets matching their expected IPs so symmetric-NAT hosts
+// (whose relay mapping differs from their STUN port) are not dropped.
 func (r *Relay) forward(p *link) {
 	buf := make([]byte, 2048)
 	for {
@@ -116,13 +133,7 @@ func (r *Relay) forward(p *link) {
 			return
 		}
 		r.mu.Lock()
-		var to *net.UDPAddr
-		switch {
-		case from.IP.Equal(p.host.IP) && from.Port == p.host.Port:
-			to = p.joiner
-		case from.IP.Equal(p.joinerIP):
-			p.joiner, to = from, p.host
-		}
+		to := r.routeLocked(p, from)
 		if to != nil {
 			p.last = time.Now()
 		}
@@ -131,6 +142,44 @@ func (r *Relay) forward(p *link) {
 			_, _ = p.conn.WriteToUDP(buf[:n], to)
 		}
 	}
+}
+
+func (r *Relay) routeLocked(p *link, from *net.UDPAddr) *net.UDPAddr {
+	if from == nil || from.IP == nil || p.host == nil || p.host.IP == nil {
+		return nil
+	}
+	sameIP := p.joinerIP != nil && p.host.IP.Equal(p.joinerIP)
+	if sameIP {
+		if !from.IP.Equal(p.host.IP) {
+			return nil
+		}
+		switch {
+		case from.Port == p.host.Port:
+			p.hostLearned = true
+			return copyUDPAddr(p.joiner)
+		case p.joiner != nil && from.Port == p.joiner.Port:
+			return copyUDPAddr(p.host)
+		case p.joiner == nil:
+			p.joiner = copyUDPAddr(from)
+			return copyUDPAddr(p.host)
+		default:
+			// Joiner is already bound to a distinct port on this IP; a packet from another
+			// port on the host's IP is the symmetric-NAT host's observed relay port.
+			p.host = copyUDPAddr(from)
+			p.hostLearned = true
+			return copyUDPAddr(p.joiner)
+		}
+	}
+	switch {
+	case from.IP.Equal(p.host.IP):
+		p.host = copyUDPAddr(from)
+		p.hostLearned = true
+		return copyUDPAddr(p.joiner)
+	case p.joinerIP != nil && from.IP.Equal(p.joinerIP):
+		p.joiner = copyUDPAddr(from)
+		return copyUDPAddr(p.host)
+	}
+	return nil
 }
 
 func (r *Relay) sweep() {

@@ -321,6 +321,95 @@ func TestFindUsesTitleMatcher(t *testing.T) {
 	}
 }
 
+func commonAddrWithNAT(localIP, pubIP [4]byte, natType byte) []byte {
+	b := make([]byte, commonAddrLen)
+	copy(b[0:4], localIP[:])
+	b[4], b[5] = 0x02, 0x0c // port 3074
+	for slot := 1; slot <= 9; slot++ {
+		copy(b[slot*6:], []byte{0, 255, 0, 255, 0, 0})
+	}
+	copy(b[60:64], pubIP[:])
+	b[64], b[65] = 0x50, 0xc3 // port 50000
+	b[66] = natType
+	return b
+}
+
+func TestMatchmakingNATGating(t *testing.T) {
+	f := newFixture()
+	hostOpen := f.player(1, "0000000000000001", 5745, "198.51.100.1")
+	hostMod := f.player(2, "0000000000000002", 5745, "198.51.100.2")
+	hostStrict := f.player(3, "0000000000000003", 5745, "198.51.100.3")
+	hostUnknown := f.player(4, "0000000000000004", 5745, "198.51.100.4")
+
+	create := func(c *lobby.Conn, pub [4]byte, natType byte) {
+		addr := commonAddrWithNAT([4]byte{192, 168, 1, 10}, pub, natType)
+		head(t, f.call(c, SvcMatchMaking, mmCreate, func(w *wire.Writer) { writeInfo(w, addr, 4, nil, false) }))
+	}
+	create(hostOpen, [4]byte{198, 51, 100, 1}, 1)
+	create(hostMod, [4]byte{198, 51, 100, 2}, 2)
+	create(hostStrict, [4]byte{198, 51, 100, 3}, 3)
+	create(hostUnknown, [4]byte{198, 51, 100, 4}, 0)
+
+	findCount := func(c *lobby.Conn) uint32 {
+		r := f.call(c, SvcMatchMaking, mmFind, func(w *wire.Writer) { w.U32(0).U32(0).U32(10) })
+		_, n := head(t, r)
+		return n
+	}
+
+	// Unknown / absent searcher NAT fails open and sees all 4 games.
+	joinUnknown := f.player(10, "0000000000000010", 5745, "203.0.113.10")
+	if n := findCount(joinUnknown); n != 4 {
+		t.Fatalf("unknown searcher saw %d games, want 4", n)
+	}
+
+	// Remote strict searcher refuses strict and moderate hosts (sees open + unknown = 2).
+	joinStrict := f.player(11, "0000000000000011", 5745, "203.0.113.11")
+	f.shared.SetPlayerNAT(joinStrict.OnlineID(), 3)
+	if n := findCount(joinStrict); n != 2 {
+		t.Fatalf("remote strict searcher saw %d games, want 2 (open + unknown)", n)
+	}
+
+	// Remote moderate searcher refuses strict host (sees open + moderate + unknown = 3).
+	joinMod := f.player(12, "0000000000000012", 5745, "203.0.113.12")
+	f.shared.SetPlayerNAT(joinMod.OnlineID(), 2)
+	if n := findCount(joinMod); n != 3 {
+		t.Fatalf("remote moderate searcher saw %d games, want 3 (open + moderate + unknown)", n)
+	}
+
+	// Remote open searcher sees all 4 games.
+	joinOpen := f.player(13, "0000000000000013", 5745, "203.0.113.13")
+	f.shared.SetPlayerNAT(joinOpen.OnlineID(), 1)
+	if n := findCount(joinOpen); n != 4 {
+		t.Fatalf("remote open searcher saw %d games, want 4", n)
+	}
+
+	// Same-LAN exception: strict searcher sharing hostStrict's public IP sees hostStrict too (3 games: open, unknown, same-LAN strict).
+	joinSameLAN := f.player(14, "0000000000000014", 5745, "198.51.100.3")
+	f.shared.SetPlayerNAT(joinSameLAN.OnlineID(), 3)
+	if n := findCount(joinSameLAN); n != 3 {
+		t.Fatalf("same-LAN strict searcher saw %d games, want 3 (open + unknown + same-LAN strict)", n)
+	}
+
+	// Friend session search (service 138 mmFriends) also enforces NAT compatibility.
+	ctrHost := f.player(20, "0000000000000020", 5775, "198.51.100.20")
+	ctrFriend := f.player(21, "0000000000000021", 5775, "203.0.113.21")
+	ctrAddr := commonAddrWithNAT([4]byte{192, 168, 1, 20}, [4]byte{198, 51, 100, 20}, 3)
+	head(t, f.call(ctrHost, SvcContextMM, mmCreate, func(w *wire.Writer) {
+		w.String("Delta")
+		writeInfo(w, ctrAddr, 8, []byte("attrs"), true)
+	}))
+	f.shared.SetPlayerNAT(ctrFriend.OnlineID(), 2) // moderate x strict -> refused
+	r := f.call(ctrFriend, SvcContextMM, mmFriends, func(w *wire.Writer) { w.String("Delta").U64(0x20) })
+	if _, n := head(t, r); n != 0 {
+		t.Fatalf("friend search strict x moderate returned %d games, want 0", n)
+	}
+	f.shared.SetPlayerNAT(ctrFriend.OnlineID(), 1) // open x strict -> allowed
+	r = f.call(ctrFriend, SvcContextMM, mmFriends, func(w *wire.Writer) { w.String("Delta").U64(0x20) })
+	if _, n := head(t, r); n != 1 {
+		t.Fatalf("friend search strict x open returned %d games, want 1", n)
+	}
+}
+
 // TestUserDataSurvivesRestart needs a scratch Postgres (TEST_DATABASE_URL); skipped otherwise.
 func TestUserDataSurvivesRestart(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")

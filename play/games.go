@@ -40,6 +40,7 @@ type game struct {
 
 	owner    uint64 // host's lobby connection, 0 once it closed
 	ownerID  uint64 // host's online id
+	ownerIP  net.IP // host's observed lobby IP
 	orphaned time.Time
 	updated  time.Time
 	reserved bool // id handed out (19), nothing published yet
@@ -49,6 +50,143 @@ type game struct {
 	maxPlayers uint32
 	players    uint32
 	attrs      []byte // title attributes, echoed in results as they were sent
+}
+
+const commonAddrLen = 67
+
+type natClass byte
+
+const (
+	natUnknown  natClass = 0
+	natOpen     natClass = 1 // BD_NAT_OPEN
+	natModerate natClass = 2 // BD_NAT_MODERATE
+	natStrict   natClass = 3 // BD_NAT_STRICT
+)
+
+func parseNATByte(b byte) natClass {
+	switch b {
+	case 1:
+		return natOpen
+	case 2:
+		return natModerate
+	case 3:
+		return natStrict
+	default:
+		return natUnknown
+	}
+}
+
+func commonAddrNAT(addr []byte) natClass {
+	if len(addr) < commonAddrLen {
+		return natUnknown
+	}
+	return parseNATByte(addr[66])
+}
+
+func commonAddrIP(addr []byte, off int) net.IP {
+	if len(addr) < off+4 {
+		return nil
+	}
+	b := addr[off : off+4]
+	if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0) ||
+		(b[0] == 0 && b[1] == 255 && b[2] == 0 && b[3] == 255) {
+		return nil
+	}
+	return net.IPv4(b[0], b[1], b[2], b[3])
+}
+
+// natCompatible refuses strict x strict and strict x moderate; unknown fails open.
+func natCompatible(a, b natClass) bool {
+	if a == natUnknown || b == natUnknown {
+		return true
+	}
+	if a == natStrict && (b == natStrict || b == natModerate) {
+		return false
+	}
+	if b == natStrict && (a == natStrict || a == natModerate) {
+		return false
+	}
+	return true
+}
+
+func sameLAN(aPublic, aLocal, bPublic, bLocal net.IP) bool {
+	if aPublic != nil && bPublic != nil && aPublic.Equal(bPublic) {
+		return true
+	}
+	if aLocal != nil && bLocal != nil && aLocal.IsPrivate() && bLocal.IsPrivate() {
+		if v4a, v4b := aLocal.To4(), bLocal.To4(); v4a != nil && v4b != nil {
+			return v4a.Mask(net.CIDRMask(24, 32)).Equal(v4b.Mask(net.CIDRMask(24, 32)))
+		}
+	}
+	return false
+}
+
+// SetPlayerNAT records a player's Demonware NAT type (1=open, 2=moderate, 3=strict, 0=unknown).
+func (s *Shared) SetPlayerNAT(onlineID uint64, natType byte) {
+	if onlineID == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerNAT == nil {
+		s.peerNAT = map[uint64]peerNATInfo{}
+	}
+	info := s.peerNAT[onlineID]
+	info.nat = parseNATByte(natType)
+	s.peerNAT[onlineID] = info
+}
+
+// SetCommonAddr records a player's 67-byte bdCommonAddr (local/public IP and NAT type).
+func (s *Shared) SetCommonAddr(onlineID uint64, addr []byte) {
+	if onlineID == 0 || len(addr) < commonAddrLen {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordCommonAddrLocked(onlineID, addr, nil)
+}
+
+func (s *Shared) recordCommonAddrLocked(onlineID uint64, addr []byte, remoteIP net.IP) {
+	if onlineID == 0 {
+		return
+	}
+	if s.peerNAT == nil {
+		s.peerNAT = map[uint64]peerNATInfo{}
+	}
+	info := s.peerNAT[onlineID]
+	if n := commonAddrNAT(addr); n != natUnknown {
+		info.nat = n
+	}
+	if pub := commonAddrIP(addr, 60); pub != nil {
+		info.publicIP = pub
+	} else if remoteIP != nil {
+		info.publicIP = remoteIP
+	}
+	if loc := commonAddrIP(addr, 0); loc != nil {
+		info.localIP = loc
+	}
+	s.peerNAT[onlineID] = info
+}
+
+func (s *Shared) natAllowedLocked(c *lobby.Conn, g *game) bool {
+	searcher := s.peerNAT[c.OnlineID()]
+	hostNAT := commonAddrNAT(g.hostAddr)
+	if hostNAT == natUnknown {
+		hostNAT = s.peerNAT[g.ownerID].nat
+	}
+	if natCompatible(searcher.nat, hostNAT) {
+		return true
+	}
+	searcherPub := c.RemoteIP()
+	if searcherPub == nil {
+		searcherPub = searcher.publicIP
+	}
+	hostPub := g.ownerIP
+	if hostPub == nil {
+		hostPub = commonAddrIP(g.hostAddr, 60)
+	}
+	hostLocal := commonAddrIP(g.hostAddr, 0)
+	return sameLAN(searcherPub, searcher.localIP, hostPub, hostLocal)
 }
 
 type info struct {
@@ -126,9 +264,10 @@ func (s *Shared) matchmaking(c *lobby.Conn, r *lobby.Request, ctx string) []byte
 			return wire.Fail(wire.Failed)
 		}
 		g := &game{id: newID(), title: c.Title(), context: ctx, owner: c.ID, ownerID: c.OnlineID(),
-			updated: now, players: 1}
+			ownerIP: c.RemoteIP(), updated: now, players: 1}
 		g.set(in)
 		s.mu.Lock()
+		s.recordCommonAddrLocked(c.OnlineID(), in.hostAddr, c.RemoteIP())
 		for k, old := range s.games { // a host recreating its game replaces the old one
 			if old.context == ctx && s.owns(c, old) {
 				delete(s.games, k)
@@ -162,9 +301,10 @@ func (s *Shared) matchmaking(c *lobby.Conn, r *lobby.Request, ctx string) []byte
 		if g == nil || g.context != ctx || !s.owns(c, g) {
 			return wire.Fail(wire.Failed)
 		}
-		g.owner, g.ownerID, g.updated = c.ID, c.OnlineID(), now
+		g.owner, g.ownerID, g.ownerIP, g.updated = c.ID, c.OnlineID(), c.RemoteIP(), now
 		if infoErr == nil {
 			g.set(in)
+			s.recordCommonAddrLocked(c.OnlineID(), in.hostAddr, c.RemoteIP())
 			c.Log().Info("game updated", "task", r.Task, "type", in.gameType, "max", in.maxPlayers,
 				"players", g.players, "attrs", wire.Describe(in.attrs))
 		}
@@ -208,6 +348,10 @@ func (s *Shared) matchmaking(c *lobby.Conn, r *lobby.Request, ctx string) []byte
 				continue
 			}
 			open++
+			if !s.natAllowedLocked(c, g) {
+				refused["nat"]++
+				continue
+			}
 			if match != nil {
 				r, ok, why := match(query, filters, g.attrs)
 				if !ok {
@@ -245,7 +389,7 @@ func (s *Shared) matchmaking(c *lobby.Conn, r *lobby.Request, ctx string) []byte
 		s.mu.Lock()
 		var found []game
 		for _, g := range s.games {
-			if g.title == c.Title() && g.context == ctx && !g.reserved && want[g.ownerID] {
+			if g.title == c.Title() && g.context == ctx && !g.reserved && want[g.ownerID] && s.natAllowedLocked(c, g) {
 				found = append(found, *g)
 			}
 		}

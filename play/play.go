@@ -5,6 +5,7 @@ package play
 
 import (
 	"log/slog"
+	"net"
 	"sync"
 	"time"
 
@@ -44,9 +45,16 @@ type Shared struct {
 	games    map[[8]byte]*game
 	userData map[dataKey][]byte
 	presence map[presenceKey]presence
+	peerNAT  map[uint64]peerNATInfo
 	// presenceLogs counts rich presence log lines per connection: a client can repeat these
 	// tasks many times a second, so only the first few reach the info log.
 	presenceLogs map[uint64]int
+}
+
+type peerNATInfo struct {
+	nat      natClass
+	publicIP net.IP
+	localIP  net.IP
 }
 
 type dataKey struct {
@@ -135,6 +143,7 @@ func (s *Shared) Closed(c *lobby.Conn) {
 	}
 	if !still {
 		delete(s.presence, presenceKey{c.Title(), id})
+		delete(s.peerNAT, id)
 	}
 	delete(s.presenceLogs, c.ID)
 }

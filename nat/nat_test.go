@@ -132,3 +132,91 @@ func TestRelayForwards(t *testing.T) {
 		t.Fatalf("joiner got %q (%v)", buf[:n], err)
 	}
 }
+
+func TestRelayLearnsSymmetricNATHostPort(t *testing.T) {
+	// 1. Multi-IP routing: symmetric-NAT host speaks from a different port than its STUN port.
+	r := &Relay{Log: slog.New(slog.DiscardHandler)}
+	stunHost := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 8), Port: 50000}
+	symHost1 := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 8), Port: 55111}
+	symHost2 := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 8), Port: 55222}
+	joinerAddr := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 9), Port: 60001}
+	stranger := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 99), Port: 12345}
+
+	p := &link{host: copyUDPAddr(stunHost), joinerIP: joinerAddr.IP}
+
+	// Joiner speaks first: forwarded to STUN port initially.
+	if to := r.routeLocked(p, joinerAddr); to == nil || to.String() != stunHost.String() {
+		t.Fatalf("initial joiner route = %v, want %v", to, stunHost)
+	}
+	// Symmetric-NAT host replies from a different UDP port (55111 != 50000): must be learned and forwarded.
+	if to := r.routeLocked(p, symHost1); to == nil || to.String() != joinerAddr.String() {
+		t.Fatalf("symHost1 route = %v, want %v", to, joinerAddr)
+	}
+	if !p.hostLearned || p.host.Port != symHost1.Port {
+		t.Fatalf("host port not learned: learned=%v addr=%v", p.hostLearned, p.host)
+	}
+	// Subsequent joiner packets must go to the learned symmetric-NAT port, not the stale STUN port.
+	if to := r.routeLocked(p, joinerAddr); to == nil || to.String() != symHost1.String() {
+		t.Fatalf("joiner after host learn = %v, want %v", to, symHost1)
+	}
+	// Host NAT rebind updates the learned port.
+	if to := r.routeLocked(p, symHost2); to == nil || to.String() != joinerAddr.String() {
+		t.Fatalf("symHost2 rebind route = %v, want %v", to, joinerAddr)
+	}
+	if to := r.routeLocked(p, joinerAddr); to == nil || to.String() != symHost2.String() {
+		t.Fatalf("joiner after host rebind = %v, want %v", to, symHost2)
+	}
+	// Stranger IP is dropped without disturbing learned addresses.
+	if to := r.routeLocked(p, stranger); to != nil {
+		t.Fatalf("stranger routed to %v, want nil", to)
+	}
+	if p.host.Port != symHost2.Port || p.joiner.Port != joinerAddr.Port {
+		t.Fatalf("stranger mutated link state: host=%v joiner=%v", p.host, p.joiner)
+	}
+
+	// 2. End-to-end UDP loopback test where the host's actual relay socket port differs from its STUN port.
+	loop := net.IPv4(127, 0, 0, 1)
+	stunSock, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: loop})
+	symHostSock, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: loop})
+	joinerSock, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: loop})
+	defer stunSock.Close()
+	defer symHostSock.Close()
+	defer joinerSock.Close()
+	symHostSock.SetReadDeadline(time.Now().Add(3 * time.Second))
+	joinerSock.SetReadDeadline(time.Now().Add(3 * time.Second))
+
+	c, _ := net.ListenUDP("udp4", &net.UDPAddr{})
+	port := c.LocalAddr().(*net.UDPAddr).Port
+	c.Close()
+
+	addr := make([]byte, 67)
+	for slot := 1; slot <= 9; slot++ {
+		copy(addr[slot*6:], []byte{0, 255, 0, 255, 0, 0})
+	}
+	stunPort := stunSock.LocalAddr().(*net.UDPAddr).Port
+	copy(addr[60:], binary.LittleEndian.AppendUint16([]byte{127, 0, 0, 1}, uint16(stunPort)))
+	live := &Relay{IP: loop, Low: port, High: port, Log: slog.New(slog.DiscardHandler)}
+	offered := live.Offer(addr, 10, 20, loop)
+	relayAddr := &net.UDPAddr{IP: loop, Port: int(binary.LittleEndian.Uint16(offered[10:12]))}
+
+	stunSock.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 64)
+	// Joiner binds its port on the relay; initial packet is forwarded to the advertised STUN port.
+	_, _ = joinerSock.WriteToUDP([]byte("init"), relayAddr)
+	n, _, err := stunSock.ReadFromUDP(buf)
+	if err != nil || string(buf[:n]) != "init" {
+		t.Fatalf("stunSock got %q (%v), want init", buf[:n], err)
+	}
+	// Host sends from symHostSock (different port than stunPort) -> relay learns it and delivers to joiner.
+	_, _ = symHostSock.WriteToUDP([]byte("from-sym-host"), relayAddr)
+	n, _, err = joinerSock.ReadFromUDP(buf)
+	if err != nil || string(buf[:n]) != "from-sym-host" {
+		t.Fatalf("joiner got %q (%v), want from-sym-host", buf[:n], err)
+	}
+	// Joiner replies -> relay forwards to symHostSock (learned port), not stunSock.
+	_, _ = joinerSock.WriteToUDP([]byte("to-sym-host"), relayAddr)
+	n, _, err = symHostSock.ReadFromUDP(buf)
+	if err != nil || string(buf[:n]) != "to-sym-host" {
+		t.Fatalf("symHost got %q (%v), want to-sym-host", buf[:n], err)
+	}
+}
