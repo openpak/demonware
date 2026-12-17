@@ -43,6 +43,31 @@ func env(k, d string) string {
 	return d
 }
 
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func firstEnvOrFile(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+		if p := strings.TrimSpace(os.Getenv(k + "_FILE")); p != "" {
+			if b, err := os.ReadFile(p); err == nil {
+				if v := strings.TrimSpace(string(b)); v != "" {
+					return v
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // stdLogger is the net/http server's error log, whose messages ("TLS handshake error from
 // 203.0.113.7:5000: ...") name the client; addresses are scrubbed before they reach the log.
 func stdLogger(l *slog.Logger) *stdlog.Logger {
@@ -110,6 +135,11 @@ func run(log *slog.Logger) error {
 	// Titles.
 	tenv := titles.Env{DataDir: data, D3Settings: env("DEMONWARE_D3_SETTINGS", filepath.Join(data, "diablo3.json")),
 		CTRStart: start, DB: sessions.Pool(), Log: log}
+	if os.Getenv("DEMONWARE_CTR_REWARDS") == "1" {
+		tenv.CTRRewardsURL = firstEnv("DEMONWARE_CTR_REWARDS_URL", "REWARDS_EVENTS_URL")
+		tenv.CTRRewardsKey = firstEnvOrFile("DEMONWARE_CTR_REWARDS_KEY", "REWARDS_EVENTS_KEY")
+		log.Info("ctr rewards inventory configured", "enabled", tenv.CTRRewardsURL != "" && tenv.CTRRewardsKey != "")
+	}
 	byID := map[uint32]*demonware.Title{}
 	served := map[uint32]bool{}
 	var names []string

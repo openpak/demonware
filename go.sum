@@ -25,6 +25,8 @@ github.com/openpak/account-api v0.1.0 h1:83UeVpCHYG/UWGnu/13wS5AeAgA7uLS1b2vcZAj
 github.com/openpak/account-api v0.1.0/go.mod h1:FV6mvgh6tftq77GQs2WJlSk4QhG/f+ggL7MU3zeEwtM=
 github.com/openpak/rewards-emit v0.3.0 h1:yNNJ8WSX4HaJ1ZrCZqFJS1JBcOublGJerp8Hq/3W4Ls=
 github.com/openpak/rewards-emit v0.3.0/go.mod h1:l763plPuVedNhxT6TApkWquxUY6P/d+thvRIqIe9kVg=
+github.com/openpak/rewards-emit v0.4.0 h1:PB4ozHdNyJmANhRaxvaEpJguZ/FN3Jiaqp/rvnZcs0c=
+github.com/openpak/rewards-emit v0.4.0/go.mod h1:l763plPuVedNhxT6TApkWquxUY6P/d+thvRIqIe9kVg=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=

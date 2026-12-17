@@ -2,6 +2,13 @@
 
 `git log` stays the source of truth; this file is the readable summary.
 
+## v0.9.0 — 2026-12-17
+
+- Add opt-in, read-only OpenPak Rewards inventory delivery for Crash Team Racing Nitro-Fueled (`DEMONWARE_CTR_REWARDS=1` with `DEMONWARE_CTR_REWARDS_URL` / `DEMONWARE_CTR_REWARDS_KEY[_FILE]` or `REWARDS_EVENTS_*`):
+  - Merges owned `game=crash-team-racing` cosmetics (decimal catalog item IDs or `sku:<id>`) into `getInventoryPaginated` (task 165) with a 60 s per-player ETag cache and fail-soft stale fallback.
+  - Excludes Rewards-owned items from local Wumpa Coin pricing in `purchaseSkus` (task 154) without copying external entitlements into `ctr_wallets`.
+  - Wumpa Coins and client-reported race events (service 125) remain strictly local; no `game_sessions.*` events are emitted.
+
 ## v0.8.6 — 2026-12-15
 
 - Add NAT-compatibility gating in `play/games.go`: refuse remote `strict × strict` and `strict × moderate` matches during matchmaking searches while keeping a same-LAN exception and failing open on unknown or absent NAT types.

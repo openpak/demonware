@@ -52,3 +52,4 @@ applies.
 - The `X-Signature` key: solved by [`tools/ctr-key-patch`](../tools/ctr-key-patch), a
   data-only swap of the embedded modulus, found and verified in OpenPak's own dump of the final
   update. Not yet run.
+- **Rewards Shop inventory (opt-in):** setting `DEMONWARE_CTR_REWARDS=1` with `DEMONWARE_CTR_REWARDS_URL` and `DEMONWARE_CTR_REWARDS_KEY[_FILE]` (or `REWARDS_EVENTS_*`) merges owned `game=crash-team-racing` Rewards cosmetics into `getInventoryPaginated` (task 165) and excludes them from local Wumpa Coin pricing in `purchaseSkus` (task 154). `game_ref` values are decimal CTR catalog item IDs (or `sku:<id>` to expand a SKU from `skus.tsv`). Wumpa Coins and client-reported race events (service 125) remain strictly local and never mint Rewards points.

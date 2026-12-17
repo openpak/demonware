@@ -33,6 +33,7 @@ const (
 // Title is the running CTR state.
 type Title struct {
 	Wallets *Wallets
+	Rewards *RewardsInventory
 	mm      *matcher
 	log     *slog.Logger
 	now     func() time.Time
@@ -232,7 +233,7 @@ func (t *Title) market(c *lobby.Conn, r *lobby.Request) lobby.Response {
 		if err != nil {
 			return resp(wire.Fail(wire.Failed))
 		}
-		items := w.inventory()
+		items := mergeInventory(w.inventory(), t.Rewards.Items(context.Background(), c.Player().BaasUserID))
 		var pageItems []uint32
 		if page > 0 {
 			from := min(uint64(page-1)*uint64(size), uint64(len(items)))
@@ -250,7 +251,8 @@ func (t *Title) market(c *lobby.Conn, r *lobby.Request) lobby.Response {
 		if !ok {
 			return resp(wire.Fail(wire.Failed))
 		}
-		debit, err := t.Wallets.Buy(pid, skus)
+		extra := t.Rewards.Items(context.Background(), c.Player().BaasUserID)
+		debit, err := t.Wallets.BuyWithOwned(pid, skus, extra)
 		if err != nil {
 			c.Log().Info("ctr: purchase refused", "skus", skus, "err", redact.Err(err))
 			return resp(wire.Fail(wire.Failed))

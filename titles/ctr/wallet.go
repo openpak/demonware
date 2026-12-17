@@ -117,20 +117,24 @@ func (s *Wallets) view(pid uint64) (*wallet, error) {
 	return s.read(pid)
 }
 
-func (w *wallet) owns(k sku) bool {
+func (w *wallet) owns(k sku) bool { return w.ownsWith(k, nil) }
+
+func (w *wallet) ownsWith(k sku, extra map[uint32]bool) bool {
 	if len(k.items) == 0 {
 		return false
 	}
 	for _, it := range k.items {
-		if !w.Items[it] {
+		if !w.Items[it] && !extra[it] {
 			return false
 		}
 	}
 	return true
 }
 
-func (w *wallet) price(k sku) int64 {
-	if w.owns(k) {
+func (w *wallet) price(k sku) int64 { return w.priceWith(k, nil) }
+
+func (w *wallet) priceWith(k sku, extra map[uint32]bool) int64 {
+	if w.ownsWith(k, extra) {
 		return 0
 	}
 	if len(k.parts) == 0 {
@@ -138,7 +142,7 @@ func (w *wallet) price(k sku) int64 {
 	}
 	var total int64
 	for _, p := range k.parts {
-		if part, ok := catalog[p]; ok && !w.owns(part) {
+		if part, ok := catalog[p]; ok && !w.ownsWith(part, extra) {
 			total += part.price
 		}
 	}
@@ -147,6 +151,12 @@ func (w *wallet) price(k sku) int64 {
 
 // Buy debits the SKUs and grants their items, all or nothing.
 func (s *Wallets) Buy(pid uint64, skus []uint32) (int64, error) {
+	return s.BuyWithOwned(pid, skus, nil)
+}
+
+// BuyWithOwned is Buy, excluding items already owned externally (for example via OpenPak Rewards)
+// from the Wumpa Coin price and avoiding copying those external entitlements into the local wallet.
+func (s *Wallets) BuyWithOwned(pid uint64, skus []uint32, extra map[uint32]bool) (int64, error) {
 	var total int64
 	err := s.update(pid, func(w *wallet) error {
 		for _, id := range skus {
@@ -154,14 +164,16 @@ func (s *Wallets) Buy(pid uint64, skus []uint32) (int64, error) {
 			if !ok {
 				return fmt.Errorf("unknown SKU %d", id)
 			}
-			p := w.price(k)
+			p := w.priceWith(k, extra)
 			if p > w.Balance[coins] {
 				return errFunds
 			}
 			w.Balance[coins] -= p
 			total += p
 			for _, it := range k.items {
-				w.Items[it] = true
+				if !extra[it] {
+					w.Items[it] = true
+				}
 			}
 		}
 		return nil
