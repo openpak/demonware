@@ -431,6 +431,78 @@ func TestMatchmakingNATGating(t *testing.T) {
 	}
 }
 
+func TestCTRSharedServicesAndContextMM(t *testing.T) {
+	f := newFixture()
+	host := f.player(1, "0000000000000001", 5775, "198.51.100.1")
+	guest := f.player(2, "0000000000000002", 5775, "203.0.113.2")
+
+	// bdDML task 3 (getUserHierarchicalData) returns 1 row with 8 base fields + 5 u32s.
+	r := f.call(host, SvcDML, 3, func(w *wire.Writer) {})
+	if code, n := head(t, r); code != wire.OK || n != 1 {
+		t.Fatalf("dml 27/3 code=%d n=%d", code, n)
+	}
+	cc, err := r.String()
+	if err != nil || cc != "US" {
+		t.Fatalf("dml country=%q err=%v", cc, err)
+	}
+
+	// bdGroup (28), bdAntiCheat (38), bdBandwidthTest (18).
+	if code, _ := head(t, f.call(host, SvcGroup, 1, func(w *wire.Writer) { w.U32(1) })); code != wire.OK {
+		t.Fatalf("group 28/1 code=%d", code)
+	}
+	if code, _ := head(t, f.call(host, SvcAntiCheat, 6, func(w *wire.Writer) {})); code != wire.OK {
+		t.Fatalf("anticheat 38/6 code=%d", code)
+	}
+	if code, _ := head(t, f.call(host, SvcBandwidth, 1, func(w *wire.Writer) {})); code == wire.OK {
+		t.Fatalf("bandwidth 18/1 unexpectedly succeeded")
+	}
+
+	// Service 138: create, findSessionFromID (4), findSessionsPaged (13), submit/getPerformance (9/10).
+	addr := commonAddrWithNAT([4]byte{192, 168, 1, 1}, [4]byte{198, 51, 100, 1}, 1)
+	cr := f.call(host, SvcContextMM, mmCreate, func(w *wire.Writer) {
+		w.String("octane_switch")
+		writeInfo(w, addr, 8, []byte("attrs"), true)
+	})
+	if code, n := head(t, cr); code != wire.OK || n != 1 {
+		t.Fatalf("create 138/1 code=%d n=%d", code, n)
+	}
+	sid, err := cr.Blob()
+	if err != nil || len(sid) != 8 {
+		t.Fatalf("session id err=%v len=%d", err, len(sid))
+	}
+
+	fr := f.call(guest, SvcContextMM, mmFindByID, func(w *wire.Writer) {
+		w.String("octane_switch").Blob(sid)
+	})
+	if code, n := head(t, fr); code != wire.OK || n != 1 {
+		t.Fatalf("findSessionFromID 138/4 code=%d n=%d", code, n)
+	}
+
+	pr := f.call(guest, SvcContextMM, mmFindPaged, func(w *wire.Writer) {
+		w.String("octane_switch").U32(1).Bool(false).Blob(nil)
+	})
+	if code, n := head(t, pr); code != wire.OK || n != 1 {
+		t.Fatalf("findSessionsPaged 138/13 code=%d n=%d", code, n)
+	}
+
+	if code, _ := head(t, f.call(host, SvcContextMM, mmSubmitPerf, func(w *wire.Writer) {
+		w.String("octane_switch").U32(1).U64(host.OnlineID()).I64(1500)
+	})); code != wire.OK {
+		t.Fatalf("submitPerformance 138/9 code=%d", code)
+	}
+	gr := f.call(guest, SvcContextMM, mmGetPerf, func(w *wire.Writer) {
+		w.String("octane_switch").U32(1).U64(host.OnlineID())
+	})
+	if code, n := head(t, gr); code != wire.OK || n != 1 {
+		t.Fatalf("getPerformanceValues 138/10 code=%d n=%d", code, n)
+	}
+	pid, _ := gr.U64()
+	val, err := gr.F32()
+	if err != nil || pid != host.OnlineID() || val != 1500 {
+		t.Fatalf("perf got id=%d val=%v err=%v", pid, val, err)
+	}
+}
+
 // TestUserDataSurvivesRestart needs a scratch Postgres (TEST_DATABASE_URL); skipped otherwise.
 func TestUserDataSurvivesRestart(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")

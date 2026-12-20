@@ -133,12 +133,17 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("sessions: %w", err)
 	}
 	// Titles.
-	tenv := titles.Env{DataDir: data, D3Settings: env("DEMONWARE_D3_SETTINGS", filepath.Join(data, "diablo3.json")),
-		CTRStart: start, DB: sessions.Pool(), Log: log}
+	relay := relayFromEnv(publicIP, log)
+	tenv := &titles.Env{Ctx: listeners.ctx, DataDir: data, D3Settings: env("DEMONWARE_D3_SETTINGS", filepath.Join(data, "diablo3.json")),
+		CTRStart: start, Relay: relay, DB: sessions.Pool(), Log: log}
 	if os.Getenv("DEMONWARE_CTR_REWARDS") == "1" {
 		tenv.CTRRewardsURL = firstEnv("DEMONWARE_CTR_REWARDS_URL", "REWARDS_EVENTS_URL")
 		tenv.CTRRewardsKey = firstEnvOrFile("DEMONWARE_CTR_REWARDS_KEY", "REWARDS_EVENTS_KEY")
 		log.Info("ctr rewards inventory configured", "enabled", tenv.CTRRewardsURL != "" && tenv.CTRRewardsKey != "")
+	}
+	if rw := emit.FromEnv("demonware-ctr"); rw != nil {
+		tenv.CTREmitter = rw
+		log.Info("ctr rewards session emitter enabled")
 	}
 	byID := map[uint32]*demonware.Title{}
 	served := map[uint32]bool{}
@@ -172,8 +177,14 @@ func run(log *slog.Logger) error {
 		lob.PatchedKeys = [][]byte{signer.PublicKeyDER()}
 		log.Info("ctr auth replies are signed")
 	}
-	relay := relayFromEnv(publicIP, log)
 	shared := play.New(lob, relay, log.With("part", "play"))
+	if tenv.OnCTRPrivate != nil {
+		shared.OnPlayers = func(c *lobby.Conn, title uint32, _ string, gameID [8]byte, players uint32) {
+			if title == session.TitleCTR {
+				tenv.OnCTRPrivate(c, gameID, players)
+			}
+		}
+	}
 	if pool := sessions.Pool(); pool != nil {
 		if err := play.OpenUserData(context.Background(), pool); err != nil {
 			return fmt.Errorf("user data store: %w", err)

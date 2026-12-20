@@ -11,6 +11,7 @@ import (
 const (
 	SvcMessaging      = 6
 	taskSendMessage   = 14
+	taskSendMessages  = 18
 	pushGlobalMessage = 21
 	maxMessage        = 4096 // the client sends and reads at most this many bytes
 	maxSenderName     = 63   // the client reads the name into 64 bytes
@@ -39,6 +40,41 @@ func (s *Shared) sendMessage(c *lobby.Conn, r *lobby.Request) lobby.Response {
 	return lobby.Response{Body: wire.Empty(r.Task), Then: func() {
 		if err := dest.Push(push); err != nil {
 			dest.Log().Info("message push failed")
+		}
+	}}
+}
+
+// 6/18 (bdMessaging::sendGlobalInstantMessages): a message to one or more players
+// (blob data, then u64 recipient online ids). Crash Team Racing uses this for friend and party
+// invitations; each connected recipient in the same title gets push 21.
+func (s *Shared) sendMessages(c *lobby.Conn, r *lobby.Request) lobby.Response {
+	data, err := r.Args.Blob()
+	if err != nil || len(data) > maxMessage {
+		c.Log().Info("messages unreadable", "args", wire.Describe(r.Raw[min(3, len(r.Raw)):]))
+		return reply(wire.Fail(wire.Failed))
+	}
+	ids := r.Args.U64List(512)
+	var dests []*lobby.Conn
+	seen := map[uint64]bool{c.OnlineID(): true}
+	for _, to := range ids {
+		if seen[to] {
+			continue
+		}
+		seen[to] = true
+		if dest := s.Online(c.Title(), to); dest != nil {
+			dests = append(dests, dest)
+		}
+	}
+	c.Log().Info("messages", "bytes", len(data), "recipients", len(ids), "delivered", len(dests))
+	if len(dests) == 0 {
+		return reply(wire.Empty(r.Task))
+	}
+	push := messagePush(c.OnlineID(), c.Player().Nickname, data)
+	return lobby.Response{Body: wire.Empty(r.Task), Then: func() {
+		for _, dest := range dests {
+			if err := dest.Push(push); err != nil {
+				dest.Log().Info("message push failed")
+			}
 		}
 	}}
 }

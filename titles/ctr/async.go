@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"sort"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/openpak/demonware/lobby"
+	"github.com/openpak/demonware/nat"
 	"github.com/openpak/demonware/wire"
 )
 
@@ -35,6 +37,9 @@ const (
 
 type playerInfo struct {
 	addr, secID, secKey string // base64, as uploaded
+	addrRaw             []byte // decoded 67-byte bdCommonAddr
+	nat                 byte   // 0=unknown, 1=open, 2=moderate, 3=strict
+	localIP, publicIP   net.IP
 }
 
 type search struct {
@@ -83,7 +88,8 @@ type matcher struct {
 	waiting []*search
 	rooms   map[uint64]*room
 	now     func() time.Time
-	merge   bool // lobby merges (2008) enabled
+	merge   bool       // lobby merges (2008) enabled
+	relay   *nat.Relay // optional UDP relay for incompatible NAT pairs
 }
 
 func newMatcher() *matcher {
@@ -92,6 +98,64 @@ func newMatcher() *matcher {
 
 func (m *matcher) id() uint64 { m.next++; return m.next }
 
+func commonAddrIP(addr []byte, off int) net.IP {
+	if len(addr) < off+4 {
+		return nil
+	}
+	b := addr[off : off+4]
+	if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0) ||
+		(b[0] == 0 && b[1] == 255 && b[2] == 0 && b[3] == 255) {
+		return nil
+	}
+	return net.IPv4(b[0], b[1], b[2], b[3])
+}
+
+func sameLAN(aPub, aLoc, bPub, bLoc net.IP) bool {
+	if aPub != nil && bPub != nil {
+		return aPub.Equal(bPub)
+	}
+	if aLoc != nil && bLoc != nil && aLoc.IsPrivate() && bLoc.IsPrivate() {
+		if v4a, v4b := aLoc.To4(), bLoc.To4(); v4a != nil && v4b != nil {
+			return v4a.Mask(net.CIDRMask(24, 32)).Equal(v4b.Mask(net.CIDRMask(24, 32)))
+		}
+	}
+	return false
+}
+
+func natCompatible(a, b byte) bool {
+	if a < 1 || a > 3 || b < 1 || b > 3 {
+		return true
+	}
+	if a == 3 && (b == 3 || b == 2) {
+		return false
+	}
+	if b == 3 && (a == 3 || a == 2) {
+		return false
+	}
+	return true
+}
+
+func (m *matcher) natAllowed(host, guest *search) bool {
+	if host == nil || guest == nil || host.player == guest.player {
+		return true
+	}
+	if m.relay.CanOffer(host.info.addrRaw, host.player, guest.player) {
+		return true
+	}
+	if natCompatible(host.info.nat, guest.info.nat) {
+		return true
+	}
+	hPub := host.conn.RemoteIP()
+	if hPub == nil {
+		hPub = host.info.publicIP
+	}
+	gPub := guest.conn.RemoteIP()
+	if gPub == nil {
+		gPub = guest.info.publicIP
+	}
+	return sameLAN(hPub, host.info.localIP, gPub, guest.info.localIP)
+}
+
 // setInfo keeps the listen address and DTLS identity a player uploads (145/2).
 func (m *matcher) setInfo(c *lobby.Conn, doc string) error {
 	var d struct {
@@ -99,18 +163,35 @@ func (m *matcher) setInfo(c *lobby.Conn, doc string) error {
 			Addr string `json:"local_address"`
 			ID   string `json:"security_id"`
 			Key  string `json:"security_key"`
+			NAT  int    `json:"nat"`
 		} `json:"listen_server"`
 	}
 	if err := json.Unmarshal([]byte(doc), &d); err != nil {
 		return err
 	}
-	for s, n := range map[string]int{d.Listen.Addr: 67, d.Listen.ID: 8, d.Listen.Key: 16} {
+	addrRaw, err := base64.StdEncoding.DecodeString(d.Listen.Addr)
+	if err != nil || len(addrRaw) != 67 {
+		return errors.New("player info: bad address or DTLS identity")
+	}
+	for s, n := range map[string]int{d.Listen.ID: 8, d.Listen.Key: 16} {
 		if b, err := base64.StdEncoding.DecodeString(s); err != nil || len(b) != n {
 			return errors.New("player info: bad address or DTLS identity")
 		}
 	}
+	natType := addrRaw[66]
+	if natType == 0 && d.Listen.NAT >= 1 && d.Listen.NAT <= 3 {
+		natType = byte(d.Listen.NAT)
+	}
 	m.mu.Lock()
-	m.infos[c.ID] = playerInfo{d.Listen.Addr, d.Listen.ID, d.Listen.Key}
+	m.infos[c.ID] = playerInfo{
+		addr:     d.Listen.Addr,
+		secID:    d.Listen.ID,
+		secKey:   d.Listen.Key,
+		addrRaw:  addrRaw,
+		nat:      natType,
+		localIP:  commonAddrIP(addrRaw, 0),
+		publicIP: commonAddrIP(addrRaw, 60),
+	}
 	m.mu.Unlock()
 	return nil
 }
@@ -206,8 +287,10 @@ func (r *room) bump(now time.Time) {
 	r.doc["update_time"] = now.Unix()
 }
 
-// docs are the host doc and the backend doc of a room.
-func (r *room) render(now time.Time) (string, string) {
+// renderFor builds the host and backend documents of a room for recipient to. When a UDP relay
+// is configured and the recipient is a guest, a per-pair relay slot is injected into the guest's
+// copy of listen_server.host_address.
+func (r *room) renderFor(now time.Time, relay *nat.Relay, to *search) (string, string) {
 	players := map[string]string{}
 	for _, s := range r.searches {
 		for _, id := range s.members {
@@ -225,12 +308,35 @@ func (r *room) render(now time.Time) (string, string) {
 		"players": players, "dtls": map[string]string{"security_id": r.host.info.secID, "security_key": r.host.info.secKey},
 		"ruleset_payload": ruleset,
 	})
-	host, _ := json.Marshal(r.doc)
+	docToSend := r.doc
+	if relay != nil && relay.Enabled() && to != nil && to.player != r.host.player {
+		if ls, ok := r.doc["listen_server"].(map[string]any); ok {
+			if rawB64, ok := ls["host_address"].(string); ok {
+				if addrBytes, err := base64.StdEncoding.DecodeString(rawB64); err == nil && len(addrBytes) == 67 {
+					offered := relay.Offer(addrBytes, r.host.player, to.player, to.conn.RemoteIP())
+					if !bytes.Equal(offered, addrBytes) {
+						cp := make(map[string]any, len(r.doc))
+						for k, v := range r.doc {
+							cp[k] = v
+						}
+						lsCp := make(map[string]any, len(ls))
+						for k, v := range ls {
+							lsCp[k] = v
+						}
+						lsCp["host_address"] = base64.StdEncoding.EncodeToString(offered)
+						cp["listen_server"] = lsCp
+						docToSend = cp
+					}
+				}
+			}
+		}
+	}
+	host, _ := json.Marshal(docToSend)
 	return string(host), string(backend)
 }
 
-func (r *room) tell(to *search, event uint32, now time.Time) notice {
-	h, b := r.render(now)
+func (r *room) tell(to *search, event uint32, now time.Time, relay *nat.Relay) notice {
+	h, b := r.renderFor(now, relay, to)
 	ids := []uint64{to.id, r.id}
 	switch event {
 	case evCreate:
@@ -278,7 +384,8 @@ func (m *matcher) removePlayerLocked(player uint64) {
 }
 
 func (m *matcher) fits(r *room, s *search) bool {
-	return r.open() && r.host.filter == s.filter && r.seated()+len(s.members) <= min(r.capacity, s.max)
+	return r.open() && r.host.filter == s.filter && r.seated()+len(s.members) <= min(r.capacity, s.max) &&
+		m.natAllowed(r.host, s)
 }
 
 // place puts a search: into an open room with the same filter and room for its party,
@@ -307,7 +414,7 @@ func (m *matcher) place(s *search) []notice {
 		r.searches = append(r.searches, s)
 		r.capacity = min(r.capacity, s.max)
 		r.bump(now)
-		return []notice{r.tell(r.host, evUpdate, now)}
+		return []notice{r.tell(r.host, evUpdate, now, m.relay)}
 	}
 
 	m.waiting = append(m.waiting, s)
@@ -315,6 +422,9 @@ func (m *matcher) place(s *search) []notice {
 	seats, lo, hi := 0, 2, 8
 	for _, w := range m.waiting {
 		if w.filter != s.filter {
+			continue
+		}
+		if len(group) > 0 && !m.natAllowed(group[0], w) {
 			continue
 		}
 		nlo, nhi := max(lo, w.min), min(hi, w.max)
@@ -325,6 +435,24 @@ func (m *matcher) place(s *search) []notice {
 	}
 	if seats < lo {
 		return nil
+	}
+	// Prefer a non-strict host when available so moderate peers can connect directly.
+	if group[0].info.nat == 3 {
+		for i := 1; i < len(group); i++ {
+			if group[i].info.nat != 3 {
+				ok := true
+				for _, g := range group {
+					if g != group[i] && !m.natAllowed(group[i], g) {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					group[0], group[i] = group[i], group[0]
+					break
+				}
+			}
+		}
 	}
 	h := group[0]
 	r := &room{id: m.id(), version: 1, created: now.Unix(), host: h, searches: group, capacity: hi,
@@ -350,7 +478,7 @@ func (m *matcher) place(s *search) []notice {
 		}
 	}
 	m.waiting = kept
-	return []notice{r.tell(h, evCreate, now)}
+	return []notice{r.tell(h, evCreate, now, m.relay)}
 }
 
 var syncKeys = []string{"lobby_open", "lobby_open_for_pres_join", "player_state", "listen_server",
@@ -407,10 +535,10 @@ func (m *matcher) sync(c *lobby.Conn, id, version uint64, raw string) (bool, str
 			r.told[s.id] = true
 			if from, ok := r.merged[s.id]; ok {
 				delete(r.merged, s.id)
-				out = append(out, r.tellMerge(s, from, now))
+				out = append(out, r.tellMerge(s, from, now, m.relay))
 				continue
 			}
-			out = append(out, r.tell(s, evJoin, now))
+			out = append(out, r.tell(s, evJoin, now, m.relay))
 		}
 	}
 	if r.open() {
@@ -429,7 +557,7 @@ func (m *matcher) sync(c *lobby.Conn, id, version uint64, raw string) (bool, str
 		m.waiting = waiting
 		if added {
 			r.bump(now)
-			out = append(out, r.tell(r.host, evUpdate, now))
+			out = append(out, r.tell(r.host, evUpdate, now, m.relay))
 		}
 	}
 	out = append(out, m.mergeLocked(r, now)...)
@@ -446,7 +574,7 @@ func (m *matcher) docsFor(c *lobby.Conn, id uint64) (string, string, bool) {
 	}
 	for _, s := range r.searches {
 		if s.conn == c {
-			h, b := r.render(m.now())
+			h, b := r.renderFor(m.now(), m.relay, s)
 			return h, b, true
 		}
 	}
@@ -508,6 +636,36 @@ func (m *matcher) counts() (waiting, rooms int) {
 	return len(m.waiting), len(m.rooms)
 }
 
+// activeSnapshots lists each active room with its distinct connected players' BAAS subjects
+// (host + peers reported by the host as connected in player_state, never timed-out seats).
+func (m *matcher) activeSnapshots() []roomSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []roomSnapshot
+	for _, r := range m.rooms {
+		seen := map[string]bool{}
+		var subs []string
+		for _, s := range r.searches {
+			if s.conn == nil {
+				continue
+			}
+			st := r.stateOf(s.player)
+			if s.player != r.host.player && st != stateConnected {
+				continue
+			}
+			sub := s.conn.Player().BaasUserID
+			if sub != "" && !seen[sub] {
+				seen[sub] = true
+				subs = append(subs, sub)
+			}
+		}
+		if len(subs) >= 2 {
+			out = append(out, roomSnapshot{lobbyID: r.id, subjects: subs})
+		}
+	}
+	return out
+}
+
 // searchReply is 145/18's result.
 func searchReply(id uint64) string { return `{"mm_id":` + strconv.FormatUint(id, 10) + `}` }
 
@@ -515,8 +673,8 @@ func searchReply(id uint64) string { return `{"mm_id":` + strconv.FormatUint(id,
 // carries the member's search id, the lobby it is in and the lobby to join, then the destination's
 // documents. The client (msgMergeIntoLobby in the v983040 main) logs the three ids, checks that
 // the second is the lobby it is in, and then joins the third exactly as it joins on 2001.
-func (r *room) tellMerge(to *search, from uint64, now time.Time) notice {
-	h, b := r.render(now)
+func (r *room) tellMerge(to *search, from uint64, now time.Time, relay *nat.Relay) notice {
+	h, b := r.renderFor(now, relay, to)
 	return notice{to.conn, evMerge, []uint64{to.id, from, r.id}, h, b}
 }
 
@@ -532,6 +690,16 @@ func (m *matcher) mergeLocked(r *room, now time.Time) []notice {
 	for _, o := range m.rooms {
 		if o == r || !o.open() || o.host.filter != r.host.filter || o.seated() < r.seated() ||
 			o.seated()+r.seated() > min(o.capacity, r.capacity) {
+			continue
+		}
+		natOK := true
+		for _, s := range r.searches {
+			if !m.natAllowed(o.host, s) {
+				natOK = false
+				break
+			}
+		}
+		if !natOK {
 			continue
 		}
 		if dest == nil || o.seated() > dest.seated() || (o.seated() == dest.seated() && o.id < dest.id) {
@@ -551,5 +719,5 @@ func (m *matcher) mergeLocked(r *room, now time.Time) []notice {
 	}
 	delete(m.rooms, r.id)
 	dest.bump(now)
-	return []notice{dest.tell(dest.host, evUpdate, now)}
+	return []notice{dest.tell(dest.host, evUpdate, now, m.relay)}
 }

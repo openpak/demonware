@@ -19,6 +19,7 @@ const (
 	TU32    = 0x08
 	TI64    = 0x09
 	TU64    = 0x0A
+	TF32    = 0x0D
 	TString = 0x10
 	TBlob   = 0x13
 	TStruct = 0x17
@@ -65,6 +66,11 @@ func (w *Writer) U64(v uint64) *Writer {
 
 func (w *Writer) I64(v int64) *Writer {
 	w.B = binary.LittleEndian.AppendUint64(append(w.B, TI64), uint64(v))
+	return w
+}
+
+func (w *Writer) F32(v float32) *Writer {
+	w.B = binary.LittleEndian.AppendUint32(append(w.B, TF32), math.Float32bits(v))
 	return w
 }
 
@@ -139,6 +145,22 @@ func (r *Reader) U8() (byte, error) {
 	return v[0], nil
 }
 
+func (r *Reader) U16() (uint16, error) {
+	v, err := r.take(TU16, 2)
+	if err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint16(v), nil
+}
+
+func (r *Reader) I32() (int32, error) {
+	v, err := r.take(TI32, 4)
+	if err != nil {
+		return 0, err
+	}
+	return int32(binary.LittleEndian.Uint32(v)), nil
+}
+
 func (r *Reader) U32() (uint32, error) {
 	v, err := r.take(TU32, 4)
 	if err != nil {
@@ -147,12 +169,28 @@ func (r *Reader) U32() (uint32, error) {
 	return binary.LittleEndian.Uint32(v), nil
 }
 
+func (r *Reader) I64() (int64, error) {
+	v, err := r.take(TI64, 8)
+	if err != nil {
+		return 0, err
+	}
+	return int64(binary.LittleEndian.Uint64(v)), nil
+}
+
 func (r *Reader) U64() (uint64, error) {
 	v, err := r.take(TU64, 8)
 	if err != nil {
 		return 0, err
 	}
 	return binary.LittleEndian.Uint64(v), nil
+}
+
+func (r *Reader) F32() (float32, error) {
+	v, err := r.take(TF32, 4)
+	if err != nil {
+		return 0, err
+	}
+	return math.Float32frombits(binary.LittleEndian.Uint32(v)), nil
 }
 
 func (r *Reader) String() (string, error) {

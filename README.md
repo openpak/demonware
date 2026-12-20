@@ -54,4 +54,5 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 
 ## Not supported
 
-- Crash Team Racing lobby merges (push 2008), and async-matchmaking and Pit Stop tasks beyond those in docs/protocol.md section 8 (openpak/prds#117).
+- Crash Team Racing lobby merges (push 2008) are off by default unless `DEMONWARE_CTR_LOBBY_MERGE=1` is enabled (pending two-player hardware verification, openpak/prds#117).
+- Demonware bandwidth probes (service 18) and publisher-managed ObjectStore campaigns (service 193) are not hosted.

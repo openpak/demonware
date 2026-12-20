@@ -83,11 +83,13 @@ lobby key equal.
   (Demonware's, the same one `lobby/crypto.go` names), so signed replies need
   [`tools/ctr-key-patch`](../tools/ctr-key-patch), which swaps it for OpenPak's. The lobby
   key wrap uses the same embedded key, so a patched client wraps with OpenPak's.
-- **Umbrella token.** `POST /v1.0/tokens/lsg/?client=<name>` on
+- **Umbrella token & regulations.** `POST /v1.0/tokens/lsg/?client=<name>` on
   `https://prod.umbrella.demonware.net` (its own host, not auth3; `cert.` and `dev.` variants
   exist), JSON
   `{"ticket": "<base64 128 bytes>", "titleID": 5775 or "5775"}`. Reply JSON
   `{"umbrellaID": <u64>, "accessToken": "<string>", "expires": <unix s>, "accounts": []}`.
+  `bdRegulationsService` also calls `GET /v1.0/regulations/?client=<name>` (`{"regulations":[]}`)
+  and `GET`/`POST /v1.0/accounts/<platform>/<id>/optouts/?client=<name>`.
 
 ## 3. Lobby transport
 
@@ -249,6 +251,10 @@ game (seen live): the relay then forwards between that joiner and the host's pub
 | 68/4, 68/5 rich presence get (and subscribe) | `10 context, 08 u32 count, count x (0A u64 id, 10 platform)` | rows `0A u64 id, 10 platform, 03 u8 flag, 13 blob` |
 | 68/7 unsubscribe | | none |
 | 6/14 send message | `0A u64 recipient online id, 13 blob` (at most 4096 bytes) | none; the recipient, if connected to the same title, gets push 21 |
+| 6/18 send messages (plural, CTR) | `13 blob` (at most 4096 bytes), `u64s` (recipient online ids) | none; each connected recipient in the same title gets push 21 |
+| 18/* bandwidth test | raw untyped task byte (`startLSGTask`, no `0x03` tag) | failed cleanly (no bandwidth probe host) |
+| 27/2, 27/3 DML region info | none | 1 row `bdDMLInfo` (country, region, city, lat/lon, asn, tz) + 5 `u32` hierarchy ids for task 3 |
+| 28/1 setGroups, 38/* anti-cheat | typed args | empty success |
 | 194/1 A/B testing enroll | | struct reply `{1: http status, 2: http status, 3: body}`; body JSON `{"expiresIn":3600,"ABToken":"<non-empty>","enrollments":[]}`. Status is written in both fields because two readers exist (field 2 and field 1). An empty ABToken fails the login. |
 
 Friend ids: the ids the game asks about are the ones Nintendo's friend service gives it for
@@ -342,6 +348,9 @@ blob's *content* directly after numPlayers.
 
 138/14 friend sessions: `10 context, u64s` (friend online ids) -> rows of session results for
 games hosted by those friends. Without an answer every online friend shows as not joinable.
+138/4 `findSessionFromID` (`10 context, 13 blob id[8]`) returns that session; 138/13
+`findSessionsPaged` searches open contextual sessions; 138/9 `submitPerformance` and 138/10
+`getPerformanceValues` store and return per-player matchmaking skill ratings (`u64 id, f32`).
 
 ## 7. Remote tasks: Diablo III
 
@@ -402,9 +411,11 @@ or down, has left a console refusing new seasonal heroes until its save was dele
 | 4 QoS hosts reply, 14 ack expect game | | none |
 | 5, 6, 7, 17 | | 1 result `10 string` |
 | 8 cancel search | `0A u64 search id` | 1 result `01 bool` |
+| 9 shutdownMatchMaking | `0A u64 id` | 1 result `01 bool` (`true`) |
 | 10 lobby disbanded | `0A u64 lobby id` | none |
 | 13 getLobbyDocuments | `0A u64 lobby id` | 1 result `10 host doc, 10 backend doc` |
 | 15 syncLobbyDocuments | `0A u64 lobby id, 0A u64 version, 10 host doc` | 1 result `01 bool` accepted |
+| 16 getDataCenterPreferences | | empty success |
 | 18 startSearch | `10 search doc` | 1 result `10 {"mm_id":<search id>}`, then pushes |
 
 Player info (145/2): `{"listen_server":{"local_address":<base64, 67 bytes bdCommonAddr>,
@@ -448,6 +459,8 @@ Context string `octane_switch`. Currencies 10 (Wumpa Coins), 11, 12.
 | 246 switchReconciliation | struct carrying an eShop receipt | empty struct |
 | 165 getInventoryPaginated | `10 context, 08 u32 page (1-based), 08 u32 page size` | rows, one per owned item (below) |
 | 154 purchaseSkus | `10 context, 08 u32 n, n x 08 u32 sku, 08 u32 n, n x 08 u32 quantity (1)` | none on success, then push 76 |
+| 42 startExchangeTransaction | `10 context, 10 platform` | 1 result `10 transaction id` |
+| 146 consumeInventoryItems | `10 context, ...` | empty success |
 
 Inventory row: `0A u64 owner, 10 "nintendo", 08 u32 catalog item id, 08 u32 quantity (1),
 08 u32 0, 13 blob (empty), 08 u32 0, 09 i64 expiry (0 = never), 06 u16 0, 08 u32 0`. The item
@@ -514,9 +527,15 @@ their content is unknown, so no object is invented. The names a request asks for
 money path; the Pit Stop (service 80) uses Wumpa Coins only, kept as game data in `ctr_wallets`
 (Postgres, covered by account erasure) and is not connected to Rewards.
 
-### Not answered by anything above
+### Leaderboards (`bdStats`, service 4) and Key Archive (`bdKeyArchive`, service 15)
 
-Leaderboards (service 4) are not implemented for CTR; an empty success is returned.
+CTR stores online leaderboards on service 4 (`ctr_leaderboards` in Postgres, erased on account deletion):
+
+- `4/1 writeStats`: repeated `u32 boardID, u64 entityID, u8 writeType (0=MAX, 1=MIN, 2=ADD, 3=REPLACE), i64 rating` plus optional subclass column (`u32` driver hash for `COctaneLeaderboardStatsInfo` or `str[4]` for `CTimeTrialLeaderboardStatsInfo`). Writes are bound to the authenticated caller. Higher rating = rank 1 (`0x7fffffff - time_ms` for Time Trials).
+- `4/2 deleteStats`: removes the caller's entry for `boardID`.
+- `4/4, 4/17 readStatsByRank`, `4/5 readStatsByPivot`, `4/6 readStatsByRating`, `4/12 readStatsByMultipleRatings`, `4/13, 4/16 readStatsByEntityIDV2`: return ranked rows `u64 entityID, i64 rating, u64 rank (1-based), str[64] name, u32 secondsSinceUpdate` plus any stored subclass column.
+
+CTR's `CStatisticsManager` stores per-player key-value statistics on service 15 (`ctr_key_archive` in Postgres, erased on account deletion): `15/1 write` (caller only), `15/2 read`, `15/3 readAll`, and `15/5 readMultipleEntityIDs`.
 
 ## 9. Identity decisions (OpenPak, not facts about the game)
 
@@ -558,22 +577,16 @@ Diablo III:
 
 Crash Team Racing:
 
-- Umbrella token `POST /v1.0/tokens/lsg/` for a live ticket issued here.
+- Umbrella token (`POST /v1.0/tokens/lsg/`) and regulations (`GET /v1.0/regulations/`, `GET`/`POST /v1.0/accounts/.../optouts/`) for CTR.
 - Signed auth replies (`X-Signature`, RSA-PSS SHA-256, zero salt) when
   `DEMONWARE_CTR_SIGNING_KEY` is set.
-- Friend sessions and contextual games (138): friends show as joinable.
-- Async matchmaking (145): searches (parties included) grouped by identical filter, host
-  chosen, 2005/2006/2001 pushes, host-doc sync with version check, seat release for guests the
-  host reports as timed out, backfill of open lobbies. Lobby merges (2008) are not implemented.
-- Pit Stop (80): balances (245), inventory (165), purchases with bundle pricing (154), eShop
-  reconciliation acknowledged (246). Wallets persist per OpenPak account under
-  `$DEMONWARE_DATA/ctr-wallets/`.
-- Achievements engine (125): race rewards from the game's own table with its online, weekend
-  and Golden Wumpa rules, paid once per race; Pit Stop daily refresh (two a day); the Window
-  Shopping challenge (25 coins). Other challenges are not implemented; leaderboards (4) are
-  empty.
-- Optional UDP relay for pairs whose NAT hole punch fails (`DEMONWARE_RELAY_PORTS`), per
-  player allow-list.
+- Friend sessions, contextual games, friend invites and skill ratings (138, 6/18): friends show as joinable, join-by-session-ID works, and party invitations relay via push 21.
+- Async matchmaking (145): searches (parties included) grouped by identical filter with NAT-compatibility gating and optional UDP relay injection in `host_address`, non-strict host preference, 2005/2006/2001 pushes, host-doc sync with version check, seat release for guests the host reports as timed out, backfill of open lobbies, and optional lobby merge (2008 behind `DEMONWARE_CTR_LOBBY_MERGE=1`).
+- Online leaderboards (4) and persistent player statistics (15) in Postgres (`ctr_leaderboards`, `ctr_key_archive`), covered by account erasure.
+- Pit Stop (80): balances (245), inventory (165, with opt-in OpenPak Rewards merge), purchases with bundle pricing (154), exchange transactions (42), consume (146), eShop reconciliation acknowledged (246). Wallets persist per OpenPak account in Postgres (`ctr_wallets`).
+- Achievements engine (125): race rewards from the game's own table with its online, weekend and Golden Wumpa rules, paid once per race; Pit Stop daily refresh (two a day); the Window Shopping challenge (25 coins); achievement activation (5).
+- OpenPak Rewards session & Time Trial emission (`REWARDS_EVENTS_*`): emits server-observed `game_sessions.crash-team-racing-nitro-fueled`, `ctr_matchmaking_sessions`, `ctr_private_sessions`, and `ctr_time_trials_submitted` while keeping Wumpa Coins strictly local.
+- Optional UDP relay for pairs whose NAT hole punch fails (`DEMONWARE_RELAY_PORTS`), per player allow-list.
 
 ## 10. Sources, decisions and open questions
 

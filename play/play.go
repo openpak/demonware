@@ -20,8 +20,12 @@ import (
 const (
 	SvcStorage     = 10
 	SvcTitleUtils  = 12
+	SvcBandwidth   = 18
 	SvcMatchMaking = 21
+	SvcDML         = 27
+	SvcGroup       = 28
 	SvcUserData    = 29
+	SvcAntiCheat   = 38
 	SvcPresence    = 68
 	SvcContextMM   = 138
 	SvcABTesting   = 194
@@ -41,14 +45,24 @@ type Shared struct {
 	// A title without one gets every open game.
 	Matchers map[uint32]Matcher
 
+	// OnPlayers is called when a service 21/138 host updates its player count or closes a game.
+	OnPlayers func(c *lobby.Conn, title uint32, ctx string, gameID [8]byte, players uint32)
+
 	mu       sync.Mutex
 	games    map[[8]byte]*game
 	userData map[dataKey][]byte
 	presence map[presenceKey]presence
 	peerNAT  map[uint64]peerNATInfo
+	perf     map[perfKey]float32
 	// presenceLogs counts rich presence log lines per connection: a client can repeat these
 	// tasks many times a second, so only the first few reach the info log.
 	presenceLogs map[uint64]int
+}
+
+type perfKey struct {
+	title uint32
+	ctx   string
+	id    uint64
 }
 
 type peerNATInfo struct {
@@ -99,6 +113,16 @@ func (s *Shared) Handle(c *lobby.Conn, r *lobby.Request) (lobby.Response, bool) 
 		return reply(s.userDataTask(c, r)), true
 	case r.Service == SvcMessaging && r.Task == taskSendMessage:
 		return s.sendMessage(c, r), true
+	case r.Service == SvcMessaging && r.Task == taskSendMessages:
+		return s.sendMessages(c, r), true
+	case r.Service == SvcBandwidth:
+		return reply(wire.Fail(wire.Failed)), true
+	case r.Service == SvcDML:
+		return reply(s.dmlTask(r)), true
+	case r.Service == SvcGroup:
+		return reply(wire.Empty(r.Task)), true
+	case r.Service == SvcAntiCheat:
+		return reply(wire.Empty(r.Task)), true
 	case r.Service == SvcPresence:
 		return reply(s.presenceTask(c, r)), true
 	case r.Service == SvcMatchMaking:
@@ -135,10 +159,13 @@ func (s *Shared) Closed(c *lobby.Conn) {
 		}
 	})
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var orphaned [][8]byte
+	var orphanedCtx []string
 	for _, g := range s.games {
 		if g.owner == c.ID {
 			g.owner, g.orphaned = 0, s.Now()
+			orphaned = append(orphaned, g.id)
+			orphanedCtx = append(orphanedCtx, g.context)
 		}
 	}
 	if !still {
@@ -146,6 +173,35 @@ func (s *Shared) Closed(c *lobby.Conn) {
 		delete(s.peerNAT, id)
 	}
 	delete(s.presenceLogs, c.ID)
+	onPlayers := s.OnPlayers
+	s.mu.Unlock()
+	if onPlayers != nil {
+		for i, gid := range orphaned {
+			onPlayers(c, c.Title(), orphanedCtx[i], gid, 0)
+		}
+	}
+}
+
+// 27: bdDML (Data Mining Lite / coarse region info). Task 2 = getUserData (bdDMLInfo),
+// task 3 = getUserHierarchicalData (bdDMLInfo + 5 u32 hierarchy IDs).
+func (s *Shared) dmlTask(r *lobby.Request) []byte {
+	switch r.Task {
+	case 2:
+		return wire.Rows(r.Task, func(w *wire.Writer) uint32 {
+			w.String("US").String("United States").String("North America").String("Unknown").
+				F32(0).F32(0).U32(0).String("+00:00")
+			return 1
+		})
+	case 3:
+		return wire.Rows(r.Task, func(w *wire.Writer) uint32 {
+			w.String("US").String("United States").String("North America").String("Unknown").
+				F32(0).F32(0).U32(0).String("+00:00").
+				U32(0).U32(0).U32(0).U32(0).U32(0)
+			return 1
+		})
+	default:
+		return wire.Empty(r.Task)
+	}
 }
 
 // Online returns the connection of a player of title by online id (or PID), or nil.

@@ -43,11 +43,25 @@ type Service struct {
 	Logins, Refusals atomic.Int64
 }
 
-// ServeHTTP routes /auth/ and CTR's umbrella token endpoint.
+// ServeHTTP routes /auth/, CTR's umbrella token endpoint, and umbrella regulations.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1.0/tokens/lsg/":
 		s.umbrella(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1.0/regulations/":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"regulations":[]}`))
+	case (r.Method == http.MethodGet || r.Method == http.MethodPost) &&
+		strings.HasPrefix(r.URL.Path, "/v1.0/accounts/") && strings.HasSuffix(r.URL.Path, "/optouts/"):
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"optouts":[]}`))
+		} else {
+			_, _ = w.Write([]byte(`{}`))
+		}
+	case r.Method == http.MethodGet && r.URL.Path == "/" && strings.Contains(strings.ToLower(r.Host), "umbrella"):
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/auth"):
 		s.login(w, r)
 	default:

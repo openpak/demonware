@@ -43,17 +43,20 @@ Diablo III settings file (every field optional):
 Dates need a two-digit day and are clamped to 1 Jan 2038. **Changing the served season, up or
 down, has broken seasonal heroes on a console's save**: pick one and keep it.
 
-## Rewards sessions: not sent
+## Rewards sessions
 
-This host sends no `game_sessions.*` events for Switch titles (Crash Team Racing Nitro-Fueled, Diablo III), on purpose.
-(Setting `DEMONWARE_CTR_REWARDS=1` only reads owned `game_cosmetic` inventory for `game=crash-team-racing` from OpenPak Rewards; prefer `DEMONWARE_CTR_REWARDS_URL` / `DEMONWARE_CTR_REWARDS_KEY[_FILE]` so `REWARDS_EVENTS_*` can stay unset for this unit.)
-The matchmaking tables (service 21 and 138, `play/games.go`) hold the host's game, its id and a
-player count that the host client reports itself. A joiner is never registered: a search returns
-games, the join then happens peer to peer (NAT introduction or optional relay) and the server is told
-nothing, so it cannot tell who is in a room. CTR's async lobbies (`titles/ctr`) are likewise documents
-the clients sync. Without observed membership there is no second mapped player, so nothing is sent.
-Diablo III also plays on a host client, not on a server here. Revisit when the lobby learns
-joins (for example a title that reports them). Do not set `REWARDS_EVENTS_*` for this unit.
+- **Crash Team Racing Nitro-Fueled:** when `REWARDS_EVENTS_URL` and `REWARDS_EVENTS_KEY[_FILE]`
+  are set, `demonwared` emits server-observed `game_sessions.crash-team-racing-nitro-fueled`
+  and `ctr_matchmaking_sessions` after 2+ distinct connected players share an async matchmaking
+  lobby (service 145) for at least `REWARDS_SESSION_MIN` (default `3m`), `ctr_private_sessions`
+  after a service-138 friend session stays active with 2+ players for `3m`, and
+  `ctr_time_trials_submitted` for distinct Time Trial leaderboard tracks posted on service 4.
+  Wumpa Coins and client-reported `end_race` events (service 125) remain strictly local and
+  never emit Rewards events. Setting `DEMONWARE_CTR_REWARDS=1` additionally enables read-only
+  OpenPak Rewards cosmetic inventory delivery (`getInventoryPaginated` and Pit Stop bundle
+  pricing) for `game=crash-team-racing`.
+- **Diablo III:** sends no `game_sessions.*` events because joins happen peer-to-peer and the
+  server never observes guest membership.
 
 ## Ports
 
@@ -111,9 +114,10 @@ Without the `stun.*` names the game probes Activision and only offers local game
 `DELETE /internal/accounts/{account_id}/data` on the health listener (`HEALTH_LISTEN`, default `:22611`;
 call `http://openpak-demonware:22611`), header `Authorization: Bearer $ACCOUNT_ERASE_KEY` (unset: 503).
 Needs `ACCOUNT_ERASE_KEY`, `ACCOUNT_INTERNAL_KEY` and optionally `ACCOUNT_GRPC_ADDR`. It deletes the
-account's tickets (`sessions`) and CTR wallets (`ctr_wallets` or the wallet files). Players are found by
-the account's switch link subject (sessions) and by PID (sessions, nx-baas). Nothing authored is kept.
-Diablo III stores no player data.
+account's tickets (`sessions`), user data (`dw_user_data`), CTR wallets (`ctr_wallets` or the wallet
+files), CTR leaderboards (`ctr_leaderboards`), and CTR key archive stats (`ctr_key_archive`). Players
+are found by the account's switch link subject (sessions) and by PID (sessions, nx-baas). Nothing
+authored is kept. Diablo III stores no player data.
 
 ## Run locally
 

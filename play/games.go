@@ -18,8 +18,12 @@ const (
 	mmCreate     = 1
 	mmUpdate     = 2
 	mmDelete     = 3
+	mmFindByID   = 4
 	mmFind       = 5
+	mmSubmitPerf = 9
+	mmGetPerf    = 10
 	mmPlayers    = 12
+	mmFindPaged  = 13
 	mmFriends    = 14 // 138 only
 	mmReserve    = 19
 	mmInitialize = 20
@@ -110,8 +114,8 @@ func natCompatible(a, b natClass) bool {
 }
 
 func sameLAN(aPublic, aLocal, bPublic, bLocal net.IP) bool {
-	if aPublic != nil && bPublic != nil && aPublic.Equal(bPublic) {
-		return true
+	if aPublic != nil && bPublic != nil {
+		return aPublic.Equal(bPublic)
 	}
 	if aLocal != nil && bLocal != nil && aLocal.IsPrivate() && bLocal.IsPrivate() {
 		if v4a, v4b := aLocal.To4(), bLocal.To4(); v4a != nil && v4b != nil {
@@ -317,22 +321,95 @@ func (s *Shared) matchmaking(c *lobby.Conn, r *lobby.Request, ctx string) []byte
 		case mmPlayers:
 			g.players = players
 		}
+		if r.Task == mmPlayers && s.OnPlayers != nil {
+			s.OnPlayers(c, c.Title(), ctx, id, players)
+		}
 		return wire.Empty(r.Task)
 
 	case mmDelete:
 		if id, ok := s.readID(r.Args); ok {
+			deleted := false
 			s.mu.Lock()
 			if g := s.games[id]; g != nil && g.context == ctx && s.owns(c, g) {
 				delete(s.games, id)
+				deleted = true
 			}
 			s.mu.Unlock()
+			if deleted && s.OnPlayers != nil {
+				s.OnPlayers(c, c.Title(), ctx, id, 0)
+			}
 		}
 		return wire.Empty(r.Task)
 
-	case mmFind:
+	case mmFindByID:
+		id, ok := s.readID(r.Args)
+		if !ok {
+			return wire.Fail(wire.Failed)
+		}
+		s.mu.Lock()
+		var found []game
+		if g := s.games[id]; g != nil && g.title == c.Title() && g.context == ctx && !g.reserved && g.owner != 0 && s.natAllowedLocked(c, g) {
+			found = append(found, *g)
+		}
+		s.mu.Unlock()
+		return s.results(c, r.Task, found)
+
+	case mmSubmitPerf:
+		_, _ = r.Args.U32() // optional count / mode
+		s.mu.Lock()
+		if s.perf == nil {
+			s.perf = map[perfKey]float32{}
+		}
+		for r.Args.More() {
+			id, e1 := r.Args.U64()
+			val, e2 := r.Args.I64()
+			if e1 != nil || e2 != nil {
+				break
+			}
+			if id == c.OnlineID() {
+				s.perf[perfKey{c.Title(), ctx, id}] = float32(val)
+			}
+		}
+		s.mu.Unlock()
+		return wire.Empty(r.Task)
+
+	case mmGetPerf:
+		if r.Args.Next() == wire.TU32 {
+			_, _ = r.Args.U32() // optional mode / count
+		}
+		ids := r.Args.U64List(512)
+		type row struct {
+			id  uint64
+			val float32
+		}
+		out := make([]row, 0, len(ids))
+		s.mu.Lock()
+		for _, id := range ids {
+			out = append(out, row{id: id, val: s.perf[perfKey{c.Title(), ctx, id}]})
+		}
+		s.mu.Unlock()
+		return wire.Rows(r.Task, func(w *wire.Writer) uint32 {
+			for _, x := range out {
+				w.U64(x.id).F32(x.val)
+			}
+			return uint32(len(out))
+		})
+
+	case mmFind, mmFindPaged:
 		query, _ := r.Args.U32()
-		start, _ := r.Args.U32()
-		limit, _ := r.Args.U32()
+		var start, limit uint32
+		if r.Task == mmFindPaged {
+			if r.Args.Next() == wire.TBool {
+				_, _ = r.Args.Bool()
+			}
+			if r.Args.Next() == wire.TBlob {
+				_, _ = r.Args.Blob()
+			}
+			limit = maxResults
+		} else {
+			start, _ = r.Args.U32()
+			limit, _ = r.Args.U32()
+		}
 		filters := r.Args.Rest()
 		if limit == 0 || limit > maxResults {
 			limit = maxResults

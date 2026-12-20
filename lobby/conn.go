@@ -322,8 +322,17 @@ func (c *Conn) task(p []byte) error {
 	} else {
 		req.Service = p[0]
 		req.Args = wire.NewReader(p)
-		req.Args.Off = 1
-		task, err := req.Args.U8()
+		var task byte
+		var err error
+		if req.Service == 18 && p[1] != wire.TU8 {
+			// bdBandwidthTestClient::start calls startLSGTask(18, task, rawPayload) with an
+			// untyped raw task byte at p[1] rather than a typed TU8 tag.
+			task = p[1]
+			req.Args.Off = 2
+		} else {
+			req.Args.Off = 1
+			task, err = req.Args.U8()
+		}
 		if err != nil {
 			// Answer anyway: an unanswered task fails the game's whole login sequence.
 			task = p[2]

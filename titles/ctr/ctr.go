@@ -10,11 +10,13 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openpak/demonware"
 	"github.com/openpak/demonware/lobby"
+	"github.com/openpak/demonware/nat"
 	"github.com/openpak/demonware/redact"
 	"github.com/openpak/demonware/wire"
 )
@@ -32,11 +34,15 @@ const (
 
 // Title is the running CTR state.
 type Title struct {
-	Wallets *Wallets
-	Rewards *RewardsInventory
-	mm      *matcher
-	log     *slog.Logger
-	now     func() time.Time
+	Wallets     *Wallets
+	Rewards     *RewardsInventory
+	RewardsEmit *SessionRewards
+	mm          *matcher
+	lb          *leaderboards
+	ka          *keyArchive
+	txSeq       atomic.Uint64
+	log         *slog.Logger
+	now         func() time.Time
 }
 
 // New opens the wallets under dir. start is a new wallet's Wumpa Coins.
@@ -52,7 +58,15 @@ func New(dir string, start int64, db *pgxpool.Pool, log *slog.Logger) (*demonwar
 		}
 		log.Info("ctr wallets in Postgres", "imported_from_files", n)
 	}
-	t := &Title{Wallets: w, mm: newMatcher(), log: log, now: time.Now}
+	lb, err := newLeaderboards(db, time.Now)
+	if err != nil {
+		return nil, nil, fmt.Errorf("leaderboard store: %w", err)
+	}
+	ka, err := newKeyArchive(db)
+	if err != nil {
+		return nil, nil, fmt.Errorf("key archive store: %w", err)
+	}
+	t := &Title{Wallets: w, mm: newMatcher(), lb: lb, ka: ka, log: log, now: time.Now}
 	t.mm.merge = os.Getenv("DEMONWARE_CTR_LOBBY_MERGE") == "1"
 	return &demonware.Title{
 		Slug: "crash-team-racing", ID: 5775, Name: "Crash Team Racing Nitro-Fueled", AppID: "0100F9F00C696000",
@@ -63,6 +77,24 @@ func New(dir string, start int64, db *pgxpool.Pool, log *slog.Logger) (*demonwar
 	}, t, nil
 }
 
+// SetRelay attaches the optional UDP relay to CTR async matchmaking.
+func (t *Title) SetRelay(r *nat.Relay) { t.mm.relay = r }
+
+// StartWatch runs the periodic Rewards session watcher until ctx is cancelled.
+func (t *Title) StartWatch(ctx context.Context) {
+	if t.RewardsEmit != nil {
+		go t.RewardsEmit.Watch(ctx, t.mm)
+	}
+}
+
+// ObservePrivateSession updates tracking for a service-138 friend/private CTR session.
+func (t *Title) ObservePrivateSession(c *lobby.Conn, gameID [8]byte, players uint32) {
+	if t.RewardsEmit == nil || c == nil {
+		return
+	}
+	t.RewardsEmit.ObservePrivate(gameID, c.Player().BaasUserID, players)
+}
+
 // Counts reports matchmaking load for /health.
 func (t *Title) Counts() (waiting, rooms int) { return t.mm.counts() }
 
@@ -71,6 +103,10 @@ func resp(b []byte) lobby.Response { return lobby.Response{Body: b} }
 // Handle answers CTR's own services.
 func (t *Title) Handle(c *lobby.Conn, r *lobby.Request) (lobby.Response, bool) {
 	switch r.Service {
+	case svcStats:
+		return t.stats(c, r), true
+	case svcKeyArchive:
+		return t.keyArchiveTask(c, r), true
 	case svcAsyncMM:
 		return t.async(c, r), true
 	case svcMarketplace:
@@ -121,11 +157,19 @@ func (t *Title) async(c *lobby.Conn, r *lobby.Request) lobby.Response {
 		ok := err == nil && t.mm.withdraw(c, id)
 		c.Log().Info("ctr: search cancelled", "search", redact.Tag(id), "found", ok)
 		return resp(wire.Rows(r.Task, func(w *wire.Writer) uint32 { w.Bool(ok); return 1 }))
+	case 9: // shutdownMatchMaking
+		if id, err := a.U64(); err == nil {
+			t.mm.withdraw(c, id)
+			t.mm.remove(c, id)
+		}
+		return resp(wire.Rows(r.Task, func(w *wire.Writer) uint32 { w.Bool(true); return 1 }))
 	case 10: // lobby disbanded
 		if id, err := a.U64(); err == nil {
 			c.Log().Info("ctr: lobby left", "lobby", redact.Tag(id))
 			t.mm.remove(c, id)
 		}
+		return resp(wire.Empty(r.Task))
+	case 16: // getDataCenterPreferences
 		return resp(wire.Empty(r.Task))
 	case 13: // lobby documents
 		id, err := a.U64()
@@ -246,6 +290,11 @@ func (t *Title) market(c *lobby.Conn, r *lobby.Request) lobby.Response {
 			}
 			return uint32(len(pageItems))
 		}))
+	case 42: // startExchangeTransaction
+		txID := fmt.Sprintf("openpak-%d-%d", t.now().Unix(), t.txSeq.Add(1))
+		return resp(wire.Rows(r.Task, func(w *wire.Writer) uint32 { w.String(txID); return 1 }))
+	case 146: // consumeInventoryItems (non-consumable Pit Stop cosmetics stay untouched)
+		return resp(wire.Empty(r.Task))
 	case 154: // purchase
 		skus, ok := purchaseArgs(r.Args)
 		if !ok {
@@ -337,6 +386,8 @@ func (t *Title) achievements(c *lobby.Conn, r *lobby.Request) lobby.Response {
 			sb = sb.Bytes(1, s.encode())
 		}
 		return resp(wire.StructReply(r.Task, sb.Str(2, "")))
+	case 5: // activateAchievement
+		return resp(wire.StructReply(r.Task, nil))
 	case 9: // getUserState
 		return resp(wire.StructReply(r.Task, wire.PB{}.Str(1, "{}")))
 	}

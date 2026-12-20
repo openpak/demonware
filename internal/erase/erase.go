@@ -135,6 +135,16 @@ func (e *Eraser) Erase(ctx context.Context, accountID string) (int, error) {
 		return rows, err
 	}
 	rows += u
+	lb, err := ctr.EraseLeaderboards(ctx, e.Sessions.Pool(), online)
+	if err != nil {
+		return rows, err
+	}
+	rows += lb
+	ka, err := ctr.EraseKeyArchive(ctx, e.Sessions.Pool(), online)
+	if err != nil {
+		return rows, err
+	}
+	rows += ka
 	n, err := e.Sessions.Erase(ctx, subs, pids)
 	rows += n
 	if err != nil {

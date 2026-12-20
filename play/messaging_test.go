@@ -75,3 +75,38 @@ func TestSenderNameFitsClientField(t *testing.T) {
 		t.Fatalf("senderName cut badly: %d bytes", len(got))
 	}
 }
+
+func TestSendMessagesPluralCTR(t *testing.T) {
+	f := newFixture()
+	a := f.player(1, "00000000000000a1", 5775, "10.0.0.1")
+	b := f.player(2, "00000000000000b2", 5775, "10.0.0.2")
+	c := f.player(3, "00000000000000c3", 5775, "10.0.0.3")
+	d3 := f.player(4, "00000000000000d4", 5745, "10.0.0.4")
+	msg := []byte("ctr-invite")
+
+	resp := f.handle(a, SvcMessaging, taskSendMessages, func(w *wire.Writer) {
+		w.Blob(msg).U64(b.OnlineID()).U64(c.OnlineID()).U64(a.OnlineID()).U64(d3.OnlineID())
+	})
+	if code, n := head(t, wire.NewReader(resp.Body)); code != 0 || n != 0 {
+		t.Fatalf("reply code=%d n=%d", code, n)
+	}
+	if resp.Then == nil {
+		t.Fatal("expected push delivery for online CTR friends")
+	}
+
+	// Only offline / self / other-title recipients -> no push.
+	resp = f.handle(a, SvcMessaging, taskSendMessages, func(w *wire.Writer) {
+		w.Blob(msg).U64(a.OnlineID()).U64(d3.OnlineID()).U64(0xdead)
+	})
+	if resp.Then != nil {
+		t.Fatal("unexpected push for offline/self/other-title recipients")
+	}
+
+	// Oversized message rejected.
+	resp = f.handle(a, SvcMessaging, taskSendMessages, func(w *wire.Writer) {
+		w.Blob(make([]byte, maxMessage+1)).U64(b.OnlineID())
+	})
+	if code, _ := head(t, wire.NewReader(resp.Body)); code == 0 {
+		t.Fatal("oversized plural message accepted")
+	}
+}

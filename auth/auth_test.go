@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -204,5 +205,29 @@ func TestProxyProtocol(t *testing.T) {
 	c, _ = pl.Accept()
 	if _, err := c.Read(make([]byte, 10)); err == nil {
 		t.Fatal("a connection without a PROXY header was served")
+	}
+}
+
+func TestUmbrellaRegulationsEndpoints(t *testing.T) {
+	st, _ := session.Open(filepath.Join(t.TempDir(), "s.json"), time.Hour)
+	svc := &Service{Sessions: st, Titles: map[uint32]bool{5775: true}, Log: slog.New(slog.DiscardHandler)}
+
+	for _, tc := range []struct {
+		method, host, path string
+		wantCode           int
+		wantSub            string
+	}{
+		{http.MethodGet, "prod.umbrella.demonware.net", "/v1.0/regulations/?client=lavender", 200, `"regulations":[]`},
+		{http.MethodGet, "prod.umbrella.demonware.net", "/v1.0/accounts/nintendo/12345/optouts/?client=lavender", 200, `"optouts":[]`},
+		{http.MethodPost, "prod.umbrella.demonware.net", "/v1.0/accounts/nintendo/12345/optouts/?client=lavender", 200, `{}`},
+		{http.MethodGet, "prod.umbrella.demonware.net", "/", 200, `"status":"ok"`},
+	} {
+		req := httptest.NewRequest(tc.method, "https://"+tc.host+tc.path, nil)
+		req.Host = tc.host
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, req)
+		if w.Code != tc.wantCode || !strings.Contains(w.Body.String(), tc.wantSub) {
+			t.Fatalf("%s %s: status=%d body=%q", tc.method, tc.path, w.Code, w.Body.String())
+		}
 	}
 }
