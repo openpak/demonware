@@ -1,18 +1,20 @@
 package play
 
 import (
-	"context"
-	"os"
-
 	"bytes"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"context"
 	"log/slog"
+	"net"
+	"os"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/openpak/demonware/account"
 	"github.com/openpak/demonware/lobby"
+	"github.com/openpak/demonware/nat"
 	"github.com/openpak/demonware/session"
 	"github.com/openpak/demonware/wire"
 )
@@ -407,6 +409,25 @@ func TestMatchmakingNATGating(t *testing.T) {
 	r = f.call(ctrFriend, SvcContextMM, mmFriends, func(w *wire.Writer) { w.String("Delta").U64(0x20) })
 	if _, n := head(t, r); n != 1 {
 		t.Fatalf("friend search strict x open returned %d games, want 1", n)
+	}
+
+	// When the UDP relay can bridge the pair, strict x strict and strict x moderate are allowed.
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := c.LocalAddr().(*net.UDPAddr).Port
+	c.Close()
+	f.shared.Relay = &nat.Relay{
+		IP: net.IPv4(127, 0, 0, 1), Low: port, High: port + 3,
+		Allow: func(id uint64) bool { return id == joinStrict.OnlineID() },
+		Log:   slog.New(slog.DiscardHandler),
+	}
+	if n := findCount(joinStrict); n != 4 {
+		t.Fatalf("relayed strict searcher saw %d games, want all 4", n)
+	}
+	if n := findCount(joinMod); n != 3 {
+		t.Fatalf("non-relayed moderate searcher saw %d games, want 3", n)
 	}
 }
 

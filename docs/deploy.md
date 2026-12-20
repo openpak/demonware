@@ -12,6 +12,7 @@
 | `DEMONWARE_PROXY_PROTOCOL` | off | `1`: every auth connection starts with a PROXY v1 header (Traefik `proxyProtocol: {version: 1}`) |
 | `LOBBY_LISTEN` | `:3074` | lobby, comma list |
 | `NAT_LISTEN` | `:3074` | UDP NAT probes and introductions |
+| `NAT_ALT_LISTEN` | unset | optional comma-separated pair of two distinct UDP ports (e.g. `:22612,:22613`, both different from `NAT_LISTEN`) so `bdNATTypeDiscoveryClient` can classify Open, Moderate and Strict NAT accurately instead of collapsing Open NAT into Moderate |
 | `HEALTH_LISTEN` | `:22611` | `GET /health` |
 | `NX_INTERNAL_URL` | `http://127.0.0.1:20070` | nx-baas internal API |
 | `NX_INTERNAL_KEY` | (required) | nx-baas internal key |
@@ -62,7 +63,7 @@ Block 22610-22619 in [`ports.md`](https://docs.openpak.org/contributors/ports/):
 | --- | --- | --- |
 | 22610/tcp | auth3 (TLS) | Traefik `HostSNI` passthrough from 443 |
 | 22611/tcp | `/health` | local |
-| 22612-22619/udp | optional relay, one port per player pair | published, only when `DEMONWARE_RELAY_PORTS` is set |
+| 22612-22619/udp | optional alt NAT discovery ports (`NAT_ALT_LISTEN`, two ports) and/or UDP relay (`DEMONWARE_RELAY_PORTS`, one port per player pair) | published, only when configured |
 | 3074/tcp | lobby | direct, fixed by the games: published and open in the firewall |
 | 3074/udp | NAT probes and introductions | direct, fixed by the games |
 
@@ -97,7 +98,7 @@ Without the `stun.*` names the game probes Activision and only offers local game
 - **Quadlet**: `openpak-demonware.container`, `Image=ghcr.io/openpak/demonware:latest`,
   `Network=host`, a volume on `/app/data`, the certificate mounted read-only, the shared
   `.env` for `NX_INTERNAL_KEY`.
-- **Firewall**: ACCEPT 3074/tcp and 3074/udp (and 22612-22619/udp if the relay is on) before the
+- **Firewall**: ACCEPT 3074/tcp and 3074/udp (and the configured UDP ports in 22612-22619/udp when `NAT_ALT_LISTEN` or `DEMONWARE_RELAY_PORTS` is set) before the
   host's final REJECT.
 - **CTR login needs the CTR key patch.** CTR checks the auth reply's `X-Signature` against the
   key embedded in its `main`. [`tools/ctr-key-patch`](../tools/ctr-key-patch) swaps that key for

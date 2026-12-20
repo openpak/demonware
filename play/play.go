@@ -266,11 +266,16 @@ func (s *Shared) presenceTask(c *lobby.Conn, r *lobby.Request) []byte {
 				zero++
 				id = me
 			}
-			if id != me && s.Online(c.Title(), id) == nil {
-				continue
+			keyID := id
+			if id != me {
+				o := s.Online(c.Title(), id)
+				if o == nil {
+					continue
+				}
+				keyID = o.OnlineID()
 			}
 			s.mu.Lock()
-			p, ok := s.presence[presenceKey{c.Title(), id}]
+			p, ok := s.presence[presenceKey{c.Title(), keyID}]
 			s.mu.Unlock()
 			if ok {
 				hits = append(hits, hit{id, p})

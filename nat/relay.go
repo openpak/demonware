@@ -50,6 +50,24 @@ const commonAddrSize = 67
 // Enabled reports whether the relay has ports.
 func (r *Relay) Enabled() bool { return r != nil && r.IP.To4() != nil && r.Low > 0 && r.High >= r.Low }
 
+// CanOffer reports whether the relay is configured and allowed to inject a relay slot for
+// (host, joiner) into hostAddr, without opening a UDP socket yet.
+func (r *Relay) CanOffer(hostAddr []byte, host, joiner uint64) bool {
+	if !r.Enabled() || len(hostAddr) < commonAddrSize || host == 0 || joiner == 0 || host == joiner ||
+		(r.Allow != nil && !r.Allow(joiner)) {
+		return false
+	}
+	if slotAddr(hostAddr[60:66]) == nil {
+		return false
+	}
+	for slot := 1; slot <= 9; slot++ {
+		if slotAddr(hostAddr[slot*6:slot*6+6]) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Offer returns hostAddr with a relay endpoint for this joiner in its first free relay slot,
 // or hostAddr unchanged when the relay is off, not allowed for the joiner, or out of ports.
 func (r *Relay) Offer(hostAddr []byte, host, joiner uint64, joinerIP net.IP) []byte {

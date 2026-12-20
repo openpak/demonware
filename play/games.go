@@ -169,6 +169,9 @@ func (s *Shared) recordCommonAddrLocked(onlineID uint64, addr []byte, remoteIP n
 }
 
 func (s *Shared) natAllowedLocked(c *lobby.Conn, g *game) bool {
+	if s.Relay.CanOffer(g.hostAddr, g.ownerID, c.OnlineID()) {
+		return true
+	}
 	searcher := s.peerNAT[c.OnlineID()]
 	hostNAT := commonAddrNAT(g.hostAddr)
 	if hostNAT == natUnknown {

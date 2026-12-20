@@ -2,6 +2,15 @@
 
 `git log` stays the source of truth; this file is the readable summary.
 
+## Unreleased
+
+- Diablo III Quick Match (`titles/diablo3/match.go`):
+  - Stop hard-refusing language (`a[7]`/`f[7]`, previously misnamed `version`, populated from `nn::oe::GetDesiredLanguage()`) and region (`a[8]`/`f[8]`) differences; rank same-region and same-language games first instead, matching how the Switch client (`0x894f0`) enforces its own "Same Region Only" and "Same Language Only" toggles client-side.
+  - Require `open != 0` (`a[11]`) so Quick Match does not return Invite-Only, Friends-Only, or closed Greater Rift sessions.
+- Matchmaking NAT gating (`play/games.go`, `nat/relay.go`): allow incompatible NAT pairs (`strict × strict`, `strict × moderate`) when the optional UDP relay (`Relay.CanOffer`) is configured and allowed to bridge the pair.
+- Optional multi-port NAT discovery (`nat/nat.go`, `NAT_ALT_LISTEN`): bind two extra UDP ports (secondary probe listener + distinct Probe-2 reply socket) so `bdNATTypeDiscoveryClient` classifies Open, Moderate, and Strict NAT accurately instead of collapsing Open NAT into Moderate on single-port `3074/udp`.
+- Rich presence lookup (`play/play.go`): resolve PID fallback lookups against the online connection's `OnlineID()`.
+
 ## v0.9.0 — 2026-12-17
 
 - Add opt-in, read-only OpenPak Rewards inventory delivery for Crash Team Racing Nitro-Fueled (`DEMONWARE_CTR_REWARDS=1` with `DEMONWARE_CTR_REWARDS_URL` / `DEMONWARE_CTR_REWARDS_KEY[_FILE]` or `REWARDS_EVENTS_*`):

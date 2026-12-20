@@ -249,7 +249,52 @@ func run(log *slog.Logger) error {
 			lob.Each(func(c *lobby.Conn) { known = known || c.RemoteIP().Equal(ip) })
 			return known
 		}}
-	log.Info("nat listening", "addr", udp.LocalAddr().String(), "announced", publicIP.String())
+	var altLogAttrs []any
+	if rawAlt := strings.TrimSpace(os.Getenv("NAT_ALT_LISTEN")); rawAlt != "" {
+		parts := strings.Split(rawAlt, ",")
+		if len(parts) != 2 {
+			return errors.New("NAT_ALT_LISTEN: want two comma-separated UDP listen addresses (e.g. :22612,:22613)")
+		}
+		altAddr, err := net.ResolveUDPAddr("udp4", strings.TrimSpace(parts[0]))
+		if err != nil {
+			return fmt.Errorf("NAT_ALT_LISTEN[0]: %w", err)
+		}
+		altReplyAddr, err := net.ResolveUDPAddr("udp4", strings.TrimSpace(parts[1]))
+		if err != nil {
+			return fmt.Errorf("NAT_ALT_LISTEN[1]: %w", err)
+		}
+		if altAddr.Port == 0 || altReplyAddr.Port == 0 ||
+			altAddr.Port == natAddr.Port || altReplyAddr.Port == natAddr.Port || altAddr.Port == altReplyAddr.Port {
+			return errors.New("NAT_ALT_LISTEN: ports must be non-zero, distinct, and different from NAT_LISTEN")
+		}
+		altUDP, err := net.ListenUDP("udp4", altAddr)
+		if err != nil {
+			return fmt.Errorf("nat alt: %w", err)
+		}
+		altReplyUDP, err := net.ListenUDP("udp4", altReplyAddr)
+		if err != nil {
+			_ = altUDP.Close()
+			return fmt.Errorf("nat alt reply: %w", err)
+		}
+		natSrv.AltConn = altUDP
+		natSrv.AltReplyConn = altReplyUDP
+		natSrv.AltPort = altAddr.Port
+		altLogAttrs = []any{"alt_addr", altUDP.LocalAddr().String(), "alt_reply_addr", altReplyUDP.LocalAddr().String()}
+		context.AfterFunc(listeners.ctx, func() { _ = altUDP.Close(); _ = altReplyUDP.Close() })
+		go func() {
+			if err := natSrv.ServeAlt(); listeners.ctx.Err() == nil {
+				log.Error("nat alt stopped", "err", redact.Err(err))
+				os.Exit(1)
+			}
+		}()
+		go func() {
+			if err := natSrv.DrainAltReply(); listeners.ctx.Err() == nil {
+				log.Error("nat alt reply stopped", "err", redact.Err(err))
+				os.Exit(1)
+			}
+		}()
+	}
+	log.Info("nat listening", append([]any{"addr", udp.LocalAddr().String(), "announced", publicIP.String()}, altLogAttrs...)...)
 	context.AfterFunc(listeners.ctx, func() { _ = udp.Close() })
 	go func() {
 		if err := natSrv.Serve(); listeners.ctx.Err() == nil {

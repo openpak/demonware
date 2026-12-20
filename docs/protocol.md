@@ -202,12 +202,19 @@ Not RFC 5389. Raw `type | version | pad` headers:
 
 ```
 1e 03 00         type 30, IP discovery   -> 1f 02 00 | ip[4] (network order) | port u16 LE
-14 02 00 00      type 20, NAT discovery  -> 15 02 00 | ip[4] | port u16 LE | serverIp[4] | serverPort u16 LE
-14 02 00 03      a second NAT probe; same answer
+14 02 00 00      type 20, NAT discovery (Probe 1) -> 15 02 00 | ip[4] | port u16 LE | server2Ip[4] | server2Port u16 LE
+14 02 00 03      type 20, NAT discovery (Probe 2) -> same packet, sent from a third UDP port (port != server2Port) on server2Ip
+14 02 00 02      type 20, NAT discovery (Probe 3) -> sent to server2Ip:server2Port; same answer from server2
 ```
 
 The observed address is the one the packet came from. Without answers the NAT type stays
-unknown and the game only offers local games.
+unknown and the game only offers local games. In `bdNATTypeDiscoveryClient` (`0xc115a0`..`0xc11b58`
+in Diablo III v1441792), Probe 2 classifies a console as `BD_NAT_OPEN` (1) only when the reply
+arrives from `server2Ip` on a port **different from `server2Port`**, and Probe 3 classifies
+`BD_NAT_MODERATE` (2) vs `BD_NAT_STRICT` (3) by whether the mapped address seen at `server2`
+matches Probe 1. With only a single UDP port (`3074`), every Open-NAT console falls through to
+`BD_NAT_MODERATE` (2); configuring `NAT_ALT_LISTEN` with two distinct UDP ports enables accurate
+Open/Moderate/Strict classification.
 
 29-byte traversal packets: `type | u16 version | id[10] | hmac[4] | src ip[4] port u16 LE | dst ip[4] port u16 LE`.
 
@@ -299,10 +306,13 @@ i32 level        compared with the searcher's level range
 i32 act          0, 100, 200, 300, 400 = Acts I-V, 3000 = Adventure Mode
 i32 quest        -1 = none
 13 blob[8], 13 blob[16]
-i32 mode         0 normal, 1 hardcore, 2 seasonal, 3 seasonal hardcore, 4 the special game type
+i32 mode         0 normal, 1 hardcore, 2 seasonal, 3 seasonal hardcore, 4 Challenge Rift
 u32 free slots
-i32 version, i32 region, i32 difficulty, i32 option
-i32 (not searched on)
+i32 language     desired language (`0xb3e70`, `nn::oe::GetDesiredLanguage()`; e.g. en-US = 2, en-GB = 3, es = 5, es-419 = 6)
+i32 region       matchmaking region (`0x8a0f0`; 0 when `bdDML` has no country code)
+i32 difficulty
+i32 option       Adventure Mode tag (Bounties, Rifts, Keywardens, ...)
+i32 open         1 when Network Settings = Public (5) and open for matchmaking, 0 when Invite Only / Friends Only / closed
 i32 flag         0 or 1
 ```
 
@@ -311,13 +321,17 @@ Quick Match is 21/5 with up to 20 results and twelve filter values after query, 
 ```
 i32 level, i32 level min, i32 level max     min/max = level -/+ max(2, round(sqrt(level / 2)))
 i32 act (-1 any), i32 quest (-1 any), i32 mode, u32 party size,
-i32 version, i32 region, i32 difficulty, i32 option, i32 flag
+i32 language, i32 region, i32 difficulty, i32 option, i32 flag
 ```
 
 The query id says how act and quest are matched: 1 act and quest, 2 act only (Adventure Mode,
-or no quest), 3 any act. Every other value must equal the game's, the level must be inside the
-range and the game must have room for the party. The server returns only such games, closest
-level first; with none the client hosts a new public game itself.
+or no quest), 3 any act. The game must be open (`open != 0`), have matching mode, difficulty,
+option and flag, a level inside the range, room for the party, and the requested act/quest.
+The client does not send its "Same Region Only" or "Same Language Only" toggles in 21/5;
+instead `0x894f0` (`0x89580`..`0x895ec`) filters returned results client-side when either
+toggle is enabled. The server therefore ranks same-region and same-language games first (and
+closest level within each tier) instead of hard-refusing language or region differences; with
+no results the client hosts a new public game itself.
 
 ### Contextual sessions (service 138, Crash Team Racing)
 
@@ -580,8 +594,10 @@ introduction layout to Protarium-Network/bo2-wiiu-demonware. Facts OpenPak read 
   `%s/v1.0/tokens/lsg/?client=%s`; lobby port 3074 and title 5775 sit in the same config block
   as the lavender host names (v983040 `main`, mapped `0x10e2c8`, `0x10eeb4`, `0xa1f72c`).
 - Diablo III public-game attribute and Quick Match filter layouts, query ids 1-3, the level
-  range formula, max 20 results (v1441792 `main`: 21/5 builder `0xbe2120`, caller `0x8a680`,
-  filter writer `0x8abd0`, game-info writer `0x8acc0`, setter `0x89ad4`).
+  range formula, max 20 results, language (`0xb3e70`), region (`0x8a0f0`), open flag (`0x90d2c`),
+  and client-side Same Region / Same Language filtering (`0x894f0` at `0x89580`..`0x895ec`)
+  (v1441792 `main`: 21/5 builder `0xbe2120`, caller `0x8a680`, filter writer `0x8abd0`,
+  game-info writer `0x8acc0`, setter `0x89ad4`).
 - 6/14 request layout, push 21 layout and limits, D3's handler overrides (21, 18, 29), the
   message bit stream's leading type 1 (6/14 builder `0xbf6d00`, task init `0xbe3b10`, push
   dispatcher `0xbe9a70`, handler vtable `0x1098ff8`, parser `0x667a0`).
