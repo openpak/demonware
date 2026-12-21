@@ -220,7 +220,8 @@ func TestUmbrellaRegulationsEndpoints(t *testing.T) {
 		{http.MethodGet, "prod.umbrella.demonware.net", "/v1.0/regulations/?client=lavender", 200, `"regulations":[]`},
 		{http.MethodGet, "prod.umbrella.demonware.net", "/v1.0/accounts/nintendo/12345/optouts/?client=lavender", 200, `"optouts":[]`},
 		{http.MethodPost, "prod.umbrella.demonware.net", "/v1.0/accounts/nintendo/12345/optouts/?client=lavender", 200, `{}`},
-		{http.MethodGet, "prod.umbrella.demonware.net", "/", 200, `"status":"ok"`},
+		// Gatus checks GET https://prod.umbrella.demonware.net/ expects 404.
+		{http.MethodGet, "prod.umbrella.demonware.net", "/", 404, ""},
 	} {
 		req := httptest.NewRequest(tc.method, "https://"+tc.host+tc.path, nil)
 		req.Host = tc.host

@@ -59,9 +59,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			_, _ = w.Write([]byte(`{}`))
 		}
-	case r.Method == http.MethodGet && r.URL.Path == "/" && strings.Contains(strings.ToLower(r.Host), "umbrella"):
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/auth"):
 		s.login(w, r)
 	default:
