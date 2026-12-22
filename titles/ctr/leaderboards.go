@@ -464,8 +464,13 @@ func (t *Title) stats(c *lobby.Conn, r *lobby.Request) lobby.Response {
 				return resp(wire.Fail(wire.Failed))
 			}
 			wrote++
-			if e.extraKind == extraStr && e.rating > 0 && t.RewardsEmit != nil {
-				t.RewardsEmit.RecordTimeTrial(c.Player().BaasUserID, e.board)
+			if e.extraKind == extraStr && e.rating > 0 {
+				if t.RewardsEmit != nil {
+					t.RewardsEmit.RecordTimeTrial(c.Player().BaasUserID, e.board)
+				}
+				if t.Achievements != nil {
+					go t.Achievements.RecordTimeTrial(context.Background(), c.Player().AccountID, t.now())
+				}
 			}
 		}
 		c.Log().Info("ctr: leaderboard write", "entries", wrote)

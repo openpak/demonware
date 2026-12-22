@@ -37,6 +37,7 @@ type Friend struct {
 
 // Player is a proven OpenPak Switch account.
 type Player struct {
+	AccountID  string   `json:"account_id,omitempty"`
 	PID        uint64   `json:"pid"`
 	BaasUserID string   `json:"baas_user_id"` // the network service account id, hex
 	Nickname   string   `json:"nickname"`

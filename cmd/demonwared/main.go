@@ -23,6 +23,7 @@ import (
 	"github.com/openpak/demonware"
 	"github.com/openpak/demonware/account"
 	"github.com/openpak/demonware/auth"
+	"github.com/openpak/demonware/internal/ach"
 	"github.com/openpak/demonware/internal/erase"
 	"github.com/openpak/demonware/internal/httplog"
 	"github.com/openpak/demonware/lobby"
@@ -144,6 +145,15 @@ func run(log *slog.Logger) error {
 	if rw := emit.FromEnv("demonware-ctr"); rw != nil {
 		tenv.CTREmitter = rw
 		log.Info("ctr rewards session emitter enabled")
+	}
+	if achAddr := os.Getenv("DEMONWARE_ACHIEVEMENTS_ADDR"); achAddr != "" {
+		achKey := firstEnvOrFile("DEMONWARE_ACHIEVEMENTS_KEY", "ACHIEVEMENTS_INTERNAL_KEY")
+		achClient, err := ach.New(achAddr, achKey, nil)
+		if err != nil {
+			return fmt.Errorf("achievements: %w", err)
+		}
+		tenv.Achievements = achClient
+		log.Info("ctr achievements core enabled", "addr", achAddr)
 	}
 	byID := map[uint32]*demonware.Title{}
 	served := map[uint32]bool{}

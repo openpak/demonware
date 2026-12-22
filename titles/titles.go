@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/openpak/demonware"
+	"github.com/openpak/demonware/internal/ach"
 	"github.com/openpak/demonware/lobby"
 	"github.com/openpak/demonware/nat"
 	"github.com/openpak/demonware/titles/ctr"
@@ -26,6 +27,7 @@ type Env struct {
 	CTRRewardsURL string        // optional OpenPak Rewards base URL (read-only CTR inventory)
 	CTRRewardsKey string        // internal/events key paired with CTRRewardsURL
 	CTREmitter    *emit.Client  // optional OpenPak Rewards event emitter for CTR online sessions & time trials
+	Achievements  *ach.Client   // optional OpenPak achievements core client
 	Relay         *nat.Relay    // optional UDP relay for incompatible NAT pairs
 	DB            *pgxpool.Pool // nil keeps CTR state in files/memory (local runs)
 	Log           *slog.Logger
@@ -56,6 +58,9 @@ var All = map[string]func(*Env) (*demonware.Title, error){
 				ct.StartWatch(e.Ctx)
 			}
 			e.OnCTRPrivate = ct.ObservePrivateSession
+		}
+		if e.Achievements != nil {
+			ct.Achievements = ctr.NewAchievementReporter(e.Achievements, l)
 		}
 		return t, nil
 	},

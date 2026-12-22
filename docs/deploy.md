@@ -24,6 +24,8 @@
 | `DEMONWARE_CTR_LOBBY_MERGE` | unset | `1` enables CTR lobby merges (push 2008); untested with two players |
 | `DEMONWARE_CTR_SIGNING_KEY` | unset | RSA-2048 PEM key that signs CTR auth replies |
 | `DEMONWARE_CTR_REWARDS` | unset | `1` enables opt-in read-only Rewards inventory delivery for CTR (`getInventoryPaginated` and Pit Stop bundle pricing). Uses `DEMONWARE_CTR_REWARDS_URL` / `DEMONWARE_CTR_REWARDS_KEY[_FILE]` (falling back to `REWARDS_EVENTS_URL` / `REWARDS_EVENTS_KEY[_FILE]`). Wumpa Coins stay strictly local and no `game_sessions.*` events are emitted |
+| `DEMONWARE_ACHIEVEMENTS_ADDR` | unset | optional achievements core gRPC address (`openpak-achievements:20221`) for CTR achievement unlocks (`network = "switch"`, title `0100F9F00C696000`) |
+| `DEMONWARE_ACHIEVEMENTS_KEY[_FILE]` | `ACHIEVEMENTS_INTERNAL_KEY` | achievements core internal key (`x-internal-key` metadata) |
 | `DEMONWARE_RELAY_PORTS` | unset | e.g. `22612-22619`: enables the CTR/D3 UDP relay |
 | `DEMONWARE_RELAY_FOR` | empty | `*` or a comma list of online ids that get relay offers |
 | `LOG_LEVEL` | info | `debug` logs every task |

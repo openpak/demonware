@@ -34,10 +34,11 @@ const (
 
 // Title is the running CTR state.
 type Title struct {
-	Wallets     *Wallets
-	Rewards     *RewardsInventory
-	RewardsEmit *SessionRewards
-	mm          *matcher
+	Wallets      *Wallets
+	Rewards      *RewardsInventory
+	RewardsEmit  *SessionRewards
+	Achievements *AchievementReporter
+	mm           *matcher
 	lb          *leaderboards
 	ka          *keyArchive
 	txSeq       atomic.Uint64
@@ -358,6 +359,9 @@ func (t *Title) achievements(c *lobby.Conn, r *lobby.Request) lobby.Response {
 			c.Log().Info("ctr: coins credited", "coins", credit)
 		}
 		return lobby.Response{Body: wire.StructReply(r.Task, nil), Then: func() {
+			if t.Achievements != nil {
+				go t.Achievements.RecordEvents(context.Background(), c.Player().AccountID, events, now)
+			}
 			if credit != 0 {
 				t.pushBalance(c)
 			}
